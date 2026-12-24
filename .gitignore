@@ -1,0 +1,10 @@
+# Build outputs
+release-mac/
+*.exe
+*.pdb
+*.log
+.DS_Store
+Thumbs.db
+.env*
+*.key
+*.pem
