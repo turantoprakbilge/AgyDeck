@@ -32,6 +32,10 @@ namespace AgyDeck
         public bool CompanionVisible { get; set; }
         public bool AutoStartServer { get; set; }
         public List<string> RecentDirs { get; set; }
+        // 0 = legacy (<= v1.0.1) settings file; bumped by Normalize() after one-time migrations
+        public int SettingsVersion { get; set; }
+
+        public const int CurrentSettingsVersion = 2;
 
         public AppSettings()
         {
@@ -85,6 +89,15 @@ namespace AgyDeck
             if (TimeoutSeconds < 60) TimeoutSeconds = 60;
             if (TimeoutSeconds > 3600) TimeoutSeconds = 3600;
             DefaultModel = GeminiApiClient.NormalizeModel(DefaultModel);
+            if (SettingsVersion < 2)
+            {
+                // v1.0.0 persisted gemini-helium-medium as the only/implicit default. The local-Antigravity
+                // standard is gemini-helium-low, so migrate that legacy implicit default once
+                // (users can still pick Medium/XHigh afterwards and it will stick).
+                if (DefaultModel == GeminiApiClient.AgyMediumModelId)
+                    DefaultModel = GeminiApiClient.AgyModelId;
+                SettingsVersion = CurrentSettingsVersion;
+            }
             if (string.IsNullOrEmpty(DefaultWorkDir)) DefaultWorkDir = StoragePaths.GetDefaultScratchDir();
             if (RecentDirs == null) RecentDirs = new List<string>();
         }

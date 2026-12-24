@@ -250,6 +250,14 @@ namespace AgyDeck
                         Dictionary<string, object> obj = JsonUtil.DeserializeDict(json);
                         if (obj == null) continue;
 
+                        Dictionary<string, object> streamErr = JsonUtil.GetDict(obj, "error");
+                        if (streamErr != null)
+                        {
+                            string emsg = JsonUtil.GetStr(streamErr, "message", "Gemini API stream error");
+                            result.Error = JsonUtil.Truncate("Gemini API: " + emsg, 600);
+                            return result;
+                        }
+
                         Dictionary<string, object> usage = JsonUtil.GetDict(obj, "usageMetadata");
                         if (usage != null)
                         {

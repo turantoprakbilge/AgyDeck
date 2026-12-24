@@ -365,11 +365,18 @@ namespace AgyDeck
 
         public void ApplyTheme(ThemePalette palette)
         {
+            string draftText = (_activeTab == "tasks" && _promptBox != null) ? _promptBox.Text : null;
+            int draftCaret = (_activeTab == "tasks" && _promptBox != null) ? _promptBox.CaretIndex : 0;
             _palette = palette;
             Topmost = _app.Settings.AlwaysOnTop;
             _markdownHosts.Clear();
             ApplyThemeInternal();
             SwitchTab(_activeTab);
+            if (draftText != null && _promptBox != null)
+            {
+                _promptBox.Text = draftText;
+                _promptBox.CaretIndex = Math.Min(draftCaret, draftText.Length);
+            }
         }
 
         private void ApplyThemeInternal()
@@ -392,7 +399,6 @@ namespace AgyDeck
             _quietBtnText.Text = _app.Settings.QuietMode ? "\uD83D\uDD15" : "\uD83D\uDD14";
             _quietBtnText.Opacity = _app.Settings.QuietMode ? 1.0 : 0.85;
             _pinBtnText.Opacity = _app.Settings.AlwaysOnTop ? 1.0 : 0.45;
-            _wideBtnText.Text = _app.Settings.DrawerWide ? "\u2192\u2190" : "\u2194";
 
             UpdateHeaderStatusIcons();
             UpdateTabStyles();
@@ -1297,7 +1303,8 @@ namespace AgyDeck
                     }
                     StackPanel fuStack = new StackPanel { Margin = new Thickness(0, 7, 0, 4) };
                     WrapPanel fuChips = new WrapPanel { Margin = new Thickness(0, 0, 0, 3) };
-                    Action rebuildFuChips = delegate
+                    Action rebuildFuChips = null;
+                    rebuildFuChips = delegate
                     {
                         fuChips.Children.Clear();
                         for (int ai = 0; ai < fuAtts.Count; ai++)
@@ -1316,7 +1323,7 @@ namespace AgyDeck
                             cr.Children.Add(new TextBlock { Text = JsonUtil.Truncate(fa.Name, 20), FontSize = 9.5, Foreground = _palette.InkSoft });
                             TextBlock rx = new TextBlock { Text = " \u00D7", FontSize = 10, FontWeight = FontWeights.Bold, Foreground = _palette.Muted, Cursor = Cursors.Hand };
                             TaskAttachment capFa = fa;
-                            rx.MouseLeftButtonUp += delegate { fuAtts.Remove(capFa); RefreshTasksUI(); };
+                            rx.MouseLeftButtonUp += delegate { fuAtts.Remove(capFa); rebuildFuChips(); };
                             cr.Children.Add(rx);
                             chip.Child = cr;
                             fuChips.Children.Add(chip);
@@ -1634,20 +1641,24 @@ namespace AgyDeck
             WrapPanel btns = new WrapPanel { Margin = new Thickness(0, 4, 0, 0) };
             string reqKey = perm.RequestKey;
             PermissionOption firstAllow = null;
+            PermissionOption allowOnceOpt = null;
             for (int i = 0; i < perm.Options.Count; i++)
             {
                 PermissionOption opt = perm.Options[i];
-                bool isAllow = (opt.Kind ?? "").StartsWith("allow", StringComparison.OrdinalIgnoreCase);
+                string kind = (opt.Kind ?? "").ToLowerInvariant();
+                bool isAllow = kind.StartsWith("allow", StringComparison.Ordinal);
                 if (isAllow && firstAllow == null) firstAllow = opt;
+                if (kind == "allow_once" && allowOnceOpt == null) allowOnceOpt = opt;
                 PermissionOption capOpt = opt;
                 btns.Children.Add(MakeTinyAction(opt.Name, isAllow ? _palette.Ok : _palette.Err, delegate
                 {
                     _app.ResolvePermission(task, reqKey, capOpt.OptionId, false);
                 }));
             }
-            if (firstAllow != null)
+            PermissionOption scopedAllow = allowOnceOpt ?? firstAllow;
+            if (scopedAllow != null)
             {
-                PermissionOption capAllow = firstAllow;
+                PermissionOption capAllow = scopedAllow;
                 btns.Children.Add(MakeTinyAction("Allow all in task", _palette.Accent, delegate
                 {
                     _app.ResolvePermission(task, reqKey, capAllow.OptionId, true);
@@ -2023,8 +2034,11 @@ namespace AgyDeck
                 btns.Children.Add(MakeTinyAction("Resume", _palette.Accent, delegate
                 {
                     TaskItem t = _app.ImportThreadForFollowUp(captured);
-                    _expandedTaskId = t.Id;
-                    SwitchTab("tasks");
+                    if (t != null)
+                    {
+                        _expandedTaskId = t.Id;
+                        SwitchTab("tasks");
+                    }
                 }));
                 btns.Children.Add(MakeTinyAction("CLI", _palette.InkSoft, delegate
                 {

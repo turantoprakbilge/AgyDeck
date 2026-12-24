@@ -260,6 +260,7 @@ namespace AgyDeck
 
                 _sessions[sid] = new SessionMeta { WorkDir = cleanDir, Model = cleanModel, Mode = cleanMode, AddDirsKey = addDirsKey };
 
+                string replacedSpare = null;
                 lock (_spareLock)
                 {
                     if (_disposed)
@@ -267,12 +268,21 @@ namespace AgyDeck
                         CloseSessionQuiet(sid);
                         return;
                     }
+                    // Replacing a spare warmed for another working folder: release the old idle session
+                    if (!string.IsNullOrEmpty(_spareSessionId) && _spareSessionId != sid)
+                        replacedSpare = _spareSessionId;
                     _spareSessionId = sid;
                     _spareWorkDir = cleanDir;
                     _spareModel = cleanModel;
                     _spareMode = cleanMode;
                 }
                 Storage.Log("AcpClient pre-warmed spare session " + sid + " (mode=" + cleanMode + ", model=" + cleanModel + ")");
+                if (!string.IsNullOrEmpty(replacedSpare))
+                {
+                    SessionMeta ignoredMeta;
+                    _sessions.TryRemove(replacedSpare, out ignoredMeta);
+                    CloseSessionQuiet(replacedSpare);
+                }
             }
             finally
             {
@@ -408,8 +418,11 @@ namespace AgyDeck
                 var resp = SendRpc("session/prompt", p, (timeoutSec + 15) * 1000);
                 if (resp == null)
                 {
-                    outRes.Error = IsAlive ? ("Timed out after " + timeoutSec + "s.") : "ACP connection closed.";
+                    bool alive = IsAlive;
+                    outRes.Error = alive ? ("Timed out after " + timeoutSec + "s.") : "ACP connection closed.";
                     Storage.Log("AcpClient RunPrompt failed (" + sessionId + "): " + outRes.Error);
+                    // Stop the agent turn inside the shared daemon so a timed-out task doesn't keep running tools/tokens
+                    if (alive) CancelSession(sessionId);
                     return outRes;
                 }
 

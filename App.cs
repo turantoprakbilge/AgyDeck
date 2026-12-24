@@ -543,6 +543,8 @@ namespace AgyDeck
 
         public TaskItem ImportThreadForFollowUp(SavedConversation conv)
         {
+            if (conv == null || !AgyRunner.IsSafeConversationId(conv.Id))
+                return null;
             lock (Tasks)
             {
                 TaskItem existing = Tasks.FirstOrDefault(delegate(TaskItem x) { return x.ConversationId == conv.Id; });
@@ -955,6 +957,7 @@ namespace AgyDeck
             bool ok = _hotkey.Register(Settings.Hotkey);
             if (!ok && Settings.Hotkey != "Off")
                 Storage.Log("Could not register hotkey: " + Settings.Hotkey);
+            RefreshMoodAndTray();
         }
 
         private void InitHotkey()
@@ -1020,6 +1023,7 @@ namespace AgyDeck
                 }
                 if (_currentTrayIcon != null) _currentTrayIcon.Dispose();
                 if (_baseIcon != null) _baseIcon.Dispose();
+                if (_wakeHandle != null) _wakeHandle.Dispose();
             }
             catch { }
             _wpfApp.Shutdown();
