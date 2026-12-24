@@ -21,8 +21,12 @@ namespace AgyDeck
 
     public static class GeminiApiClient
     {
-        public const string AgyModelId = "gemini-helium-medium";
-        public const string AgyModelLabel = "Gemini Helium (Medium)";
+        public const string AgyModelId = "gemini-helium-low";
+        public const string AgyModelLabel = "Gemini Helium (Low)";
+        public const string AgyMediumModelId = "gemini-helium-medium";
+        public const string AgyMediumModelLabel = "Gemini Helium (Medium)";
+        public const string AgyXHighModelId = "gemini-helium-xhigh";
+        public const string AgyXHighModelLabel = "Gemini Helium (XHigh)";
         public const string ApiModelId = "gemini-api:gemini-4-helium-medium";
         public const string ApiModelLabel = "Gemini Helium (Medium) \u00B7 API Backup";
         public const string ApiEndpointModel = "gemini-4-helium";
@@ -56,6 +60,10 @@ namespace AgyDeck
             string s = (id ?? "").Trim();
             if (string.Equals(s, ApiModelId, StringComparison.OrdinalIgnoreCase))
                 return ApiModelId;
+            if (string.Equals(s, AgyMediumModelId, StringComparison.OrdinalIgnoreCase))
+                return AgyMediumModelId;
+            if (string.Equals(s, AgyXHighModelId, StringComparison.OrdinalIgnoreCase))
+                return AgyXHighModelId;
             return AgyModelId;
         }
 
@@ -69,6 +77,8 @@ namespace AgyDeck
             return new List<ModelInfo>
             {
                 new ModelInfo(AgyModelId, AgyModelLabel),
+                new ModelInfo(AgyMediumModelId, AgyMediumModelLabel),
+                new ModelInfo(AgyXHighModelId, AgyXHighModelLabel),
                 new ModelInfo(ApiModelId, ApiModelLabel)
             };
         }
