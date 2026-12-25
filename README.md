@@ -1,23 +1,34 @@
 # AgyDeck
 
-Floating Windows desk companion & quick task deck for **Google Antigravity** (`agy.exe`), inspired by the 90s/early-2000s Office Assistant in a modern broadsheet editorial shell.
+Cross-platform floating desk companion and quick task deck for **Google Antigravity** (`agy`) — built natively for **Windows (C# / WPF)** and **macOS (Swift / AppKit)** over persistent ACP JSON-RPC and the Gemini API.
 
-## What it does
-- **Always-on-top transparent corner companion** (`Clip-98`, `Agy Spark`, `ByteBot`, `Focus Orb`) with cursor-tracking eyes, natural blinking, breathing sway, working progress ring, badge counts, sleepy Quiet mode, drag-and-edge-snap across monitors, and drag-and-drop file assignment directly onto the mascot.
-- **Non-focus-stealing speech bubbles** with subtle progress whispers, completion summaries, hover pause, click-to-open, plus optional Windows tray toast notifications and gentle synthesized sound cues (`Soft chime`, `Retro blip`, or silent).
-- **Expandable command drawer** (`Click` or global hotkey `Ctrl+Alt+Space`):
-  - **Tasks**: Assign parallel Antigravity tasks with model selector (`agy models`), mode (`Auto`, `Edits`, `Plan`, `Sandbox`), working folder picker, file/image attachments (`Ctrl+V` clipboard images supported), live elapsed timers, streaming activity logs, Markdown rendering (headings, tables, code blocks with Copy, clickable links), multi-turn follow-up replies, retry/cancel/pin/delete.
-  - **Threads**: Browse and search saved `agy` CLI conversations and resume them in AgyDeck or terminal (`agy -r <id>`).
-  - **Quota**: Live Gemini & Claude/GPT 5-hour/weekly remaining bars from `agy usage` plus local session stats.
-  - **Settings**: 4 companion personas, 3 themes (`Paper`, `Carbon`, `Classic 98`), Always-on-Top, Auto-hide in fullscreen apps/video, Quiet / DND, Start with Windows, scale/opacity/bubble sliders, notification verbosity, global hotkey, shared CLI server controls.
-- **Single-file portable EXE** (~272 KB), standard user (`asInvoker`, no UAC prompt), zero external DLL downloads.
+## Highlights
 
-## Build
+- **Always-on-top corner companion** (`Clip-98`, `Agy Spark`, `ByteBot`, `Focus Orb`) with cursor-tracking eyes, natural blinking, progress ring, badge counts, sleepy Quiet/DND mode, multi-monitor edge snapping, and drag-and-drop file assignment.
+- **Non-focus-stealing speech bubbles** with live progress updates, completion summaries, hover-to-pause, optional tray notifications, and subtle synthesized sound cues.
+- **Expandable command drawer (`Ctrl+Alt+Space` / click):**
+  - **Tasks:** Run parallel Antigravity tasks over a persistent warm `agy acp` daemon (with automatic CLI fallback), model/mode selector (`Auto`, `Edits`, `Plan`, `Sandbox`), screen-snip & clipboard image attachments (`Ctrl+V`), live streaming logs, Markdown rendering, and multi-turn follow-ups.
+  - **Threads:** Search saved Antigravity CLI conversations and resume them in-app or in a terminal.
+  - **Quota & Telemetry:** Live model usage bars (`agy usage`), TTFT, and local session stats.
+  - **Settings:** 4 personas, 3 themes (`Paper`, `Carbon`, `Classic 98`), fullscreen auto-hide, Quiet/DND mode, opacity/scale controls, and customizable global hotkey.
+- **Minimal footprint:** Single-file portable Windows EXE (`asInvoker`, no UAC, software rendering with 0% idle GPU) and universal macOS app (`arm64` + `x86_64`).
+
+## Downloads
+
+Pre-built macOS universal DMGs and Deck Series releases are available on [GitHub Releases](https://github.com/turantoprakbilge/AgyDeck/releases) and the [DeckApps Storefront](https://turantoprakbilge.github.io/DeckApps/).
+
+## Build from Source
+
+### Windows (C# / WPF)
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\generate-icon.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 ```
-Output: `..\AgyDeck\AgyDeck.exe`
+Output: `..\AgyDeck\AgyDeck.exe` (local data stored in `%LocalAppData%\AgyDeck\`).
 
-## Local Data
-Stored in `%LocalAppData%\AgyDeck\` (`settings.json`, `tasks.json`, `attachments\`, `app.log`).
+### macOS (Swift / AppKit)
+Native macOS sources and packaging scripts live under [`macos/`](macos/). Universal DMG builds are automated via GitHub Actions.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
