@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Windows;
@@ -1398,8 +1399,16 @@ namespace AgyDeck
             public string[] CodeRef; // mutable single-element ref captured by Copy button
             public Paragraph TextPara;
             public Grid TableGrid;
+            public Border TableOuter;
+            public ScrollViewer TableScroll;
             public int TableColCount;
             public int TableRenderedRows;
+            public double[] TableColNatural;
+            public double[] TableColMin;
+            public double TablePadX;
+            public double TableLastAvailWidth = -1;
+            public double TableLastClipW = -1;
+            public double TableLastClipH = -1;
             public ListWpfRef ListRef;
             public Section QuoteSection;
             public List<RenderedBlock> QuoteChildren;
@@ -1919,27 +1928,48 @@ namespace AgyDeck
                 BorderBrush = p.BorderSoft,
                 BorderThickness = new Thickness(1),
                 Background = p.Surface,
-                Margin = new Thickness(0, 4, 0, 8)
+                Margin = new Thickness(0, 4, 0, 8),
+                SnapsToDevicePixels = true
             };
 
             ScrollViewer sv = new ScrollViewer
             {
-                HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
                 VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
                 CanContentScroll = false
+            };
+            sv.PreviewMouseWheel += delegate(object s, MouseWheelEventArgs e)
+            {
+                if (sv.ScrollableWidth > 0.5 && (Keyboard.Modifiers & ModifierKeys.Shift) != 0)
+                {
+                    double target = sv.HorizontalOffset - (e.Delta / 120.0) * 48.0;
+                    if (target < 0) target = 0;
+                    else if (target > sv.ScrollableWidth) target = sv.ScrollableWidth;
+                    sv.ScrollToHorizontalOffset(target);
+                    e.Handled = true;
+                }
             };
 
             Grid grid = new Grid();
             for (int c = 0; c < cols; c++)
-                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
             sv.Content = grid;
             outer.Child = sv;
 
+            rb.TableOuter = outer;
+            rb.TableScroll = sv;
             rb.TableGrid = grid;
             rb.TableColCount = cols;
             rb.TableRenderedRows = 0;
+            rb.TablePadX = cols >= 5 ? 4.5 : (cols == 4 ? 5.5 : 7.0);
             rb.WpfBlock = new BlockUIContainer(outer) { Margin = new Thickness(0) };
+
+            outer.SizeChanged += delegate
+            {
+                UpdateTableClip(rb);
+                ApplyTableSizing(rb, false);
+            };
 
             UpdateTableRows(rb, rows, b.Aligns, isStreaming, showCursorHere);
         }
@@ -1949,6 +1979,9 @@ namespace AgyDeck
             ThemePalette p = _palette;
             Grid grid = rb.TableGrid;
             int cols = rb.TableColCount;
+            double padX = rb.TablePadX;
+            double fontSize = cols >= 5 ? 10.2 : (cols == 4 ? 10.5 : 11.0);
+            double lineHeight = cols >= 5 ? 14.2 : (cols == 4 ? 14.8 : 15.8);
 
             // Keep previously finalized rows untouched; only refresh last existing row + append new rows!
             int startRow = Math.Max(0, rb.TableRenderedRows - 1);
@@ -1991,16 +2024,16 @@ namespace AgyDeck
                         Background = rowBg,
                         BorderBrush = p.BorderSoft,
                         BorderThickness = new Thickness(0, 0, c < cols - 1 ? 1 : 0, isLastRow ? 0 : 1),
-                        Padding = new Thickness(7, 4.5, 7, 4.5),
-                        MaxWidth = 220
+                        Padding = new Thickness(padX, 4.5, padX, 4.5)
                     };
 
                     TextBlock tb = new TextBlock
                     {
                         FontFamily = Themes.UiFont(),
-                        FontSize = 11.1,
-                        LineHeight = 16.0,
+                        FontSize = fontSize,
+                        LineHeight = lineHeight,
                         TextWrapping = TextWrapping.Wrap,
+                        VerticalAlignment = VerticalAlignment.Center,
                         Foreground = isHdr ? p.Ink : p.InkSoft,
                         FontWeight = isHdr ? FontWeights.SemiBold : FontWeights.Normal,
                         TextAlignment = al == MdAlign.Center ? TextAlignment.Center : (al == MdAlign.Right ? TextAlignment.Right : TextAlignment.Left)
@@ -2015,6 +2048,282 @@ namespace AgyDeck
             }
 
             rb.TableRenderedRows = rows.Count;
+            ComputeTableColumnMetrics(rb, rows, fontSize, isStreaming);
+            ApplyTableSizing(rb, true);
+            UpdateTableClip(rb);
+        }
+
+        private static void ComputeTableColumnMetrics(RenderedBlock rb, List<string[]> rows, double fontSize, bool isStreaming)
+        {
+            int cols = rb.TableColCount;
+            double[] nat = new double[cols];
+            double[] minW = new double[cols];
+            double padTotal = rb.TablePadX * 2.0 + 3.0; // padding + border/rounding cushion
+            double floorW = Math.Max(34.0, padTotal + 18.0);
+            const double maxMinWordCap = 128.0;
+
+            FontFamily uiFont = Themes.UiFont();
+            FontFamily monoFont = Themes.MonoFont();
+
+            for (int r = 0; r < rows.Count; r++)
+            {
+                bool isHdr = (r == 0);
+                for (int c = 0; c < cols; c++)
+                {
+                    string val = (c < rows[r].Length) ? rows[r][c] : "";
+                    if (string.IsNullOrEmpty(val)) continue;
+
+                    double maxLineW = 0.0;
+                    double curLineW = 0.0;
+                    double curWordW = 0.0;
+                    double maxWordW = 0.0;
+
+                    List<MdInline> tokens = MarkdownParser.ParseInlines(val, isStreaming);
+                    MeasureTableInlines(tokens, isHdr, false, uiFont, monoFont, fontSize,
+                        ref curLineW, ref maxLineW, ref curWordW, ref maxWordW);
+                    if (curLineW > maxLineW) maxLineW = curLineW;
+                    if (curWordW > maxWordW) maxWordW = curWordW;
+
+                    double cellNat = Math.Ceiling(maxLineW + padTotal);
+                    double cellMin = Math.Ceiling(maxWordW + padTotal);
+                    if (cellNat > nat[c]) nat[c] = cellNat;
+                    if (cellMin > minW[c]) minW[c] = cellMin;
+                }
+            }
+
+            for (int c = 0; c < cols; c++)
+            {
+                if (nat[c] < 24.0) nat[c] = 24.0;
+                double targetMin = Math.Max(minW[c], floorW);
+                if (targetMin > nat[c]) targetMin = nat[c];
+                if (targetMin > maxMinWordCap) targetMin = maxMinWordCap;
+                minW[c] = targetMin;
+            }
+
+            rb.TableColNatural = nat;
+            rb.TableColMin = minW;
+        }
+
+        private static void MeasureTableInlines(
+            List<MdInline> tokens,
+            bool bold,
+            bool italic,
+            FontFamily uiFont,
+            FontFamily monoFont,
+            double fontSize,
+            ref double curLineW,
+            ref double maxLineW,
+            ref double curWordW,
+            ref double maxWordW)
+        {
+            if (tokens == null) return;
+            for (int i = 0; i < tokens.Count; i++)
+            {
+                MdInline tok = tokens[i];
+                if (tok.Kind == MdInlineKind.LineBreak)
+                {
+                    if (curLineW > maxLineW) maxLineW = curLineW;
+                    if (curWordW > maxWordW) maxWordW = curWordW;
+                    curLineW = 0.0;
+                    curWordW = 0.0;
+                    continue;
+                }
+
+                bool b = bold || tok.Kind == MdInlineKind.Bold || tok.Kind == MdInlineKind.BoldItalic;
+                bool it = italic || tok.Kind == MdInlineKind.Italic || tok.Kind == MdInlineKind.BoldItalic;
+
+                if (tok.Children != null && tok.Children.Count > 0 && !tok.IsImage)
+                {
+                    MeasureTableInlines(tok.Children, b, it, uiFont, monoFont, fontSize,
+                        ref curLineW, ref maxLineW, ref curWordW, ref maxWordW);
+                    continue;
+                }
+
+                string text = tok.IsImage
+                    ? (string.IsNullOrEmpty(tok.Text) ? "Image" : ("[Image: " + tok.Text + "]"))
+                    : (tok.Text ?? "");
+                if (text.Length == 0) continue;
+
+                bool isCode = (tok.Kind == MdInlineKind.Code);
+                Typeface tf = new Typeface(
+                    isCode ? monoFont : uiFont,
+                    it ? FontStyles.Italic : FontStyles.Normal,
+                    b ? FontWeights.SemiBold : FontWeights.Normal,
+                    FontStretches.Normal);
+                double em = isCode ? Math.Max(9.0, fontSize - 0.2) : fontSize;
+
+                curLineW += MeasureTextWidth(text, tf, em);
+
+                int idx = 0;
+                while (idx < text.Length)
+                {
+                    if (char.IsWhiteSpace(text[idx]))
+                    {
+                        if (curWordW > maxWordW) maxWordW = curWordW;
+                        curWordW = 0.0;
+                        while (idx < text.Length && char.IsWhiteSpace(text[idx])) idx++;
+                    }
+                    else
+                    {
+                        int start = idx;
+                        while (idx < text.Length && !char.IsWhiteSpace(text[idx])) idx++;
+                        string word = text.Substring(start, idx - start);
+                        curWordW += MeasureTextWidth(word, tf, em);
+                    }
+                }
+            }
+        }
+
+        private static double MeasureTextWidth(string text, Typeface typeface, double emSize)
+        {
+            if (string.IsNullOrEmpty(text)) return 0.0;
+            FormattedText ft = new FormattedText(
+                text,
+                CultureInfo.CurrentCulture,
+                FlowDirection.LeftToRight,
+                typeface,
+                emSize,
+                Brushes.Black);
+            return ft.WidthIncludingTrailingWhitespace;
+        }
+
+        private static void ApplyTableSizing(RenderedBlock rb, bool force)
+        {
+            if (rb == null || rb.TableGrid == null || rb.TableOuter == null || rb.TableScroll == null) return;
+            double[] nat = rb.TableColNatural;
+            double[] minW = rb.TableColMin;
+            int cols = rb.TableColCount;
+            if (nat == null || minW == null || cols == 0) return;
+
+            double outerW = rb.TableOuter.ActualWidth;
+            double borderW = rb.TableOuter.BorderThickness.Left + rb.TableOuter.BorderThickness.Right;
+            double availW = outerW > borderW + 10.0 ? (outerW - borderW) : 0.0;
+
+            if (!force && Math.Abs(availW - rb.TableLastAvailWidth) <= 0.5) return;
+            rb.TableLastAvailWidth = availW;
+
+            Grid grid = rb.TableGrid;
+            ScrollViewer sv = rb.TableScroll;
+            while (grid.ColumnDefinitions.Count < cols)
+                grid.ColumnDefinitions.Add(new ColumnDefinition());
+
+            // First frame before ActualWidth is known: proportional Star wrapping avoids clipping flashes.
+            if (availW <= 10.0)
+            {
+                sv.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
+                grid.Width = double.NaN;
+                for (int c = 0; c < cols; c++)
+                    grid.ColumnDefinitions[c].Width = new GridLength(Math.Max(24.0, Math.Min(nat[c], 220.0)), GridUnitType.Star);
+                return;
+            }
+
+            double sumNat = 0.0;
+            double sumMin = 0.0;
+            for (int c = 0; c < cols; c++)
+            {
+                sumNat += nat[c];
+                sumMin += minW[c];
+            }
+
+            if (sumNat <= availW)
+            {
+                sv.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
+                grid.Width = double.NaN;
+                for (int c = 0; c < cols; c++)
+                    grid.ColumnDefinitions[c].Width = new GridLength(Math.Max(1.0, nat[c]), GridUnitType.Star);
+                return;
+            }
+
+            if (sumMin <= availW)
+            {
+                // Distribute slack above each column's unbreakable-word floor using capped water-filling
+                // so short columns stay compact and wide columns wrap cleanly with zero horizontal scroll.
+                double[] alloc = new double[cols];
+                bool[] pinned = new bool[cols];
+                double remainingSlack = availW - sumMin;
+
+                for (int c = 0; c < cols; c++)
+                {
+                    alloc[c] = minW[c];
+                    if (nat[c] <= minW[c] + 0.01) pinned[c] = true;
+                }
+
+                for (int iter = 0; iter < cols && remainingSlack > 0.01; iter++)
+                {
+                    double weightSum = 0.0;
+                    for (int c = 0; c < cols; c++)
+                    {
+                        if (!pinned[c])
+                            weightSum += Math.Min(240.0, nat[c] - alloc[c]);
+                    }
+                    if (weightSum <= 0.01) break;
+
+                    bool pinnedAny = false;
+                    double used = 0.0;
+                    for (int c = 0; c < cols; c++)
+                    {
+                        if (pinned[c]) continue;
+                        double w = Math.Min(240.0, nat[c] - alloc[c]);
+                        double add = remainingSlack * (w / weightSum);
+                        double room = nat[c] - alloc[c];
+                        if (add >= room - 0.01)
+                        {
+                            used += room;
+                            alloc[c] = nat[c];
+                            pinned[c] = true;
+                            pinnedAny = true;
+                        }
+                    }
+
+                    if (pinnedAny)
+                    {
+                        remainingSlack -= used;
+                    }
+                    else
+                    {
+                        for (int c = 0; c < cols; c++)
+                        {
+                            if (pinned[c]) continue;
+                            double w = Math.Min(240.0, nat[c] - alloc[c]);
+                            alloc[c] += remainingSlack * (w / weightSum);
+                        }
+                        remainingSlack = 0.0;
+                        break;
+                    }
+                }
+
+                sv.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
+                grid.Width = double.NaN;
+                for (int c = 0; c < cols; c++)
+                    grid.ColumnDefinitions[c].Width = new GridLength(Math.Max(1.0, alloc[c]), GridUnitType.Star);
+                return;
+            }
+
+            // Genuinely too many wide columns for this viewport: preserve readable column widths
+            // and expose the styled horizontal scrollbar.
+            double totalPx = 0.0;
+            for (int c = 0; c < cols; c++)
+            {
+                double colW = minW[c];
+                grid.ColumnDefinitions[c].Width = new GridLength(colW, GridUnitType.Pixel);
+                totalPx += colW;
+            }
+            grid.Width = totalPx;
+            sv.HorizontalScrollBarVisibility = ScrollBarVisibility.Auto;
+        }
+
+        private static void UpdateTableClip(RenderedBlock rb)
+        {
+            if (rb == null || rb.TableOuter == null || rb.TableScroll == null) return;
+            double bw = rb.TableOuter.BorderThickness.Left + rb.TableOuter.BorderThickness.Right;
+            double bh = rb.TableOuter.BorderThickness.Top + rb.TableOuter.BorderThickness.Bottom;
+            double w = rb.TableOuter.ActualWidth - bw;
+            double h = rb.TableOuter.ActualHeight - bh;
+            if (w <= 0 || h <= 0) return;
+            if (Math.Abs(w - rb.TableLastClipW) <= 0.5 && Math.Abs(h - rb.TableLastClipH) <= 0.5) return;
+            rb.TableLastClipW = w;
+            rb.TableLastClipH = h;
+            rb.TableScroll.Clip = new RectangleGeometry(new Rect(0, 0, w, h), 5, 5);
         }
 
         private void PopulateInlines(InlineCollection inlines, string text, bool isStreaming, bool showCursor)

@@ -5,12 +5,22 @@ using System.Web.Script.Serialization;
 
 namespace AgyDeck
 {
+    public class QuickSnippet
+    {
+        public string Label { get; set; }
+        public string Prompt { get; set; }
+
+        public QuickSnippet() { Label = ""; Prompt = ""; }
+        public QuickSnippet(string label, string prompt) { Label = label; Prompt = prompt; }
+    }
+
     public class AppSettings
     {
         public string Theme { get; set; }
         public string Persona { get; set; }
         public bool AlwaysOnTop { get; set; }
         public bool AutoHideFullscreen { get; set; }
+        public bool AutoHideOnBlur { get; set; }
         public bool StartWithWindows { get; set; }
         public bool QuietMode { get; set; }
         public double Scale { get; set; }
@@ -20,6 +30,7 @@ namespace AgyDeck
         public string OsToastMode { get; set; }
         public string SoundMode { get; set; }
         public string Hotkey { get; set; }
+        public string QuickCaptureHotkey { get; set; }
         public string DefaultModel { get; set; }
         public string DefaultMode { get; set; }
         public string DefaultWorkDir { get; set; }
@@ -29,9 +40,16 @@ namespace AgyDeck
         public double PosX { get; set; }
         public double PosY { get; set; }
         public bool DrawerWide { get; set; }
+        public double DrawerWidth { get; set; }
+        public double DrawerHeight { get; set; }
         public bool CompanionVisible { get; set; }
         public bool AutoStartServer { get; set; }
         public List<string> RecentDirs { get; set; }
+        public List<QuickSnippet> QuickSnippets { get; set; }
+        // 0 = legacy (<= v1.0.1) settings file; bumped by Normalize() after one-time migrations
+        public int SettingsVersion { get; set; }
+
+        public const int CurrentSettingsVersion = 3;
 
         public AppSettings()
         {
@@ -39,6 +57,7 @@ namespace AgyDeck
             Persona = "clip98";
             AlwaysOnTop = true;
             AutoHideFullscreen = true;
+            AutoHideOnBlur = false;
             StartWithWindows = false;
             QuietMode = false;
             Scale = 1.0;
@@ -48,6 +67,7 @@ namespace AgyDeck
             OsToastMode = "when_closed";
             SoundMode = "chime";
             Hotkey = "Ctrl+Alt+Space";
+            QuickCaptureHotkey = "Ctrl+Alt+S";
             DefaultModel = GeminiApiClient.AgyModelId;
             DefaultMode = "auto";
             DefaultWorkDir = StoragePaths.GetDefaultScratchDir();
@@ -57,9 +77,23 @@ namespace AgyDeck
             PosX = 0;
             PosY = 0;
             DrawerWide = false;
+            DrawerWidth = 0;
+            DrawerHeight = 0;
             CompanionVisible = true;
             AutoStartServer = true;
             RecentDirs = new List<string>();
+            QuickSnippets = DefaultQuickSnippets();
+        }
+
+        public static List<QuickSnippet> DefaultQuickSnippets()
+        {
+            return new List<QuickSnippet>
+            {
+                new QuickSnippet("/plan", "/plan "),
+                new QuickSnippet("/goal", "/goal "),
+                new QuickSnippet("Research", "Research and summarize: "),
+                new QuickSnippet("Debug", "Inspect this folder and diagnose: ")
+            };
         }
 
         public void Normalize()
@@ -85,8 +119,38 @@ namespace AgyDeck
             if (TimeoutSeconds < 60) TimeoutSeconds = 60;
             if (TimeoutSeconds > 3600) TimeoutSeconds = 3600;
             DefaultModel = GeminiApiClient.NormalizeModel(DefaultModel);
+            if (SettingsVersion < 2)
+            {
+                // v1.0.0 persisted gemini-helium-medium as the only/implicit default. The local-Antigravity
+                // standard is gemini-helium-low, so migrate that legacy implicit default once
+                // (users can still pick Medium/XHigh afterwards and it will stick).
+                if (DefaultModel == GeminiApiClient.AgyMediumModelId)
+                    DefaultModel = GeminiApiClient.AgyModelId;
+                SettingsVersion = 2;
+            }
+            if (SettingsVersion < 3)
+            {
+                if (QuickCaptureHotkey == null) QuickCaptureHotkey = "Ctrl+Alt+S";
+                if (QuickSnippets == null || QuickSnippets.Count == 0) QuickSnippets = DefaultQuickSnippets();
+                SettingsVersion = CurrentSettingsVersion;
+            }
+            if (QuickCaptureHotkey == null) QuickCaptureHotkey = "Ctrl+Alt+S";
+            if (DrawerWidth < 0) DrawerWidth = 0;
+            if (DrawerWidth > 0 && DrawerWidth < 360) DrawerWidth = 360;
+            if (DrawerWidth > 1100) DrawerWidth = 1100;
+            if (DrawerHeight < 0) DrawerHeight = 0;
+            if (DrawerHeight > 0 && DrawerHeight < 420) DrawerHeight = 420;
+            if (DrawerHeight > 1200) DrawerHeight = 1200;
             if (string.IsNullOrEmpty(DefaultWorkDir)) DefaultWorkDir = StoragePaths.GetDefaultScratchDir();
             if (RecentDirs == null) RecentDirs = new List<string>();
+            if (QuickSnippets == null) QuickSnippets = DefaultQuickSnippets();
+            QuickSnippets.RemoveAll(delegate(QuickSnippet qs) { return qs == null || string.IsNullOrWhiteSpace(qs.Label) || string.IsNullOrEmpty(qs.Prompt); });
+            if (QuickSnippets.Count > 10) QuickSnippets.RemoveRange(10, QuickSnippets.Count - 10);
+            if (!RecentDirs.Contains(DefaultWorkDir) && System.IO.Directory.Exists(DefaultWorkDir))
+            {
+                RecentDirs.Insert(0, DefaultWorkDir);
+                if (RecentDirs.Count > 8) RecentDirs.RemoveAt(8);
+            }
         }
     }
 

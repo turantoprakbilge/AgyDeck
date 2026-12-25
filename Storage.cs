@@ -440,6 +440,18 @@ namespace AgyDeck
         private static extern IntPtr GetForegroundWindow();
 
         [DllImport("user32.dll")]
+        private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool BringWindowToTop(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+
+        [DllImport("kernel32.dll")]
+        private static extern uint GetCurrentThreadId();
+
+        [DllImport("user32.dll")]
         private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
 
         [DllImport("user32.dll")]
@@ -464,6 +476,41 @@ namespace AgyDeck
         {
             int ex = GetWindowLong(hwnd, GWL_EXSTYLE);
             SetWindowLong(hwnd, GWL_EXSTYLE, ex | WS_EX_TOOLWINDOW);
+        }
+
+        public static void ForceForeground(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return;
+            try
+            {
+                IntPtr fg = GetForegroundWindow();
+                if (fg == hwnd) return;
+
+                if (SetForegroundWindow(hwnd))
+                {
+                    BringWindowToTop(hwnd);
+                    return;
+                }
+
+                // Fallback when another process holds the foreground lock (e.g. clicking a NOACTIVATE window or tray/hotkey)
+                uint fgPid;
+                uint fgThread = fg != IntPtr.Zero ? GetWindowThreadProcessId(fg, out fgPid) : 0;
+                uint curThread = GetCurrentThreadId();
+                bool attached = false;
+                if (fgThread != 0 && fgThread != curThread)
+                    attached = AttachThreadInput(curThread, fgThread, true);
+                try
+                {
+                    BringWindowToTop(hwnd);
+                    SetForegroundWindow(hwnd);
+                }
+                finally
+                {
+                    if (attached)
+                        AttachThreadInput(curThread, fgThread, false);
+                }
+            }
+            catch { }
         }
 
         public static bool IsFullscreenAppActive()

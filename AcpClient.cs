@@ -39,7 +39,8 @@ namespace AgyDeck
         private const string AgyDeckSystemPromptAppend =
             "You are running inside AgyDeck, the user's floating Windows desktop companion app (non-terminal GUI drawer; Markdown, tables, code blocks, clickable http(s) and file:/// links, and multi-turn follow-up replies with attachments are all supported).\n" +
             "- Available capabilities match the Antigravity ecosystem: MCP servers (windows-mcp, chrome-devtools, playwright-brave-ext, playwright-brave, playwright-chrome, gemini-api_gemini-api-docs, levels-fyi_levels-fyi, google-home-developer_HomeDevelopers, local-ai, parachuting), plugin CLIs (gmail, gdrive), installed skills, and subagents (self, research, image-generator, firestore-rules-author).\n" +
-            "- The built-in desktop `browser` webview subagent is not present in ACP sessions. For live web/browser tasks, use `playwright-brave-ext` (primary for the user's logged-in Brave session), `playwright-brave`, `playwright-chrome`, or `chrome-devtools` MCP directly instead of saying you cannot browse.\n" +
+            "- The built-in desktop `browser` webview subagent is not present in ACP sessions. For live web/browser tasks, use `playwright-brave-ext` (primary for the user's logged-in Brave session) or `chrome-devtools` MCP (`upload_file` for file uploads, `--autoConnect` on the same Brave) directly instead of saying you cannot browse.\n" +
+            "- Speed policy: Playwright MCP runs with `--snapshot-mode none --codegen none --timeout-settle 100 --no-webmcp`; call `browser_snapshot` (or compact `C:\\Users\\turan\\AppData\\Local\\AgentIntegrations\\fast-browser.mjs`) explicitly only when inspecting state, batch form scan/fill in 1 call via `browser_run_code_unsafe` / `evaluate_script` (never 1-field-per-turn loops), and prefer `windows-mcp` `Screenshot` over `Snapshot` when no UI tree is needed.\n" +
             "- For Windows host/OS/desktop/registry/process/theme/wallpaper/service actions (e.g., HKCU registry, Lively Wallpaper, launching desktop apps), pass `BypassSandbox: true` on `run_command` right away when available instead of failing inside the terminal sandbox first.\n" +
             "- Command runners may clean up child processes when a command finishes. To start a persistent GUI app (such as Lively.exe or explorer/theme files), launch it detached (e.g., via `Invoke-CimMethod Win32_Process Create` or `cmd /c start`), wait briefly, and ALWAYS verify the actual OS state (registry value, running process, or exit/stderr output) before reporting success.\n" +
             "- PowerShell cmdlets like `Set-ItemProperty` can throw non-terminating SecurityException while exiting with code 0; always inspect stderr/errors or verify the updated value.\n" +
@@ -260,6 +261,7 @@ namespace AgyDeck
 
                 _sessions[sid] = new SessionMeta { WorkDir = cleanDir, Model = cleanModel, Mode = cleanMode, AddDirsKey = addDirsKey };
 
+                string replacedSpare = null;
                 lock (_spareLock)
                 {
                     if (_disposed)
@@ -267,12 +269,21 @@ namespace AgyDeck
                         CloseSessionQuiet(sid);
                         return;
                     }
+                    // Replacing a spare warmed for another working folder: release the old idle session
+                    if (!string.IsNullOrEmpty(_spareSessionId) && _spareSessionId != sid)
+                        replacedSpare = _spareSessionId;
                     _spareSessionId = sid;
                     _spareWorkDir = cleanDir;
                     _spareModel = cleanModel;
                     _spareMode = cleanMode;
                 }
                 Storage.Log("AcpClient pre-warmed spare session " + sid + " (mode=" + cleanMode + ", model=" + cleanModel + ")");
+                if (!string.IsNullOrEmpty(replacedSpare))
+                {
+                    SessionMeta ignoredMeta;
+                    _sessions.TryRemove(replacedSpare, out ignoredMeta);
+                    CloseSessionQuiet(replacedSpare);
+                }
             }
             finally
             {
@@ -408,8 +419,11 @@ namespace AgyDeck
                 var resp = SendRpc("session/prompt", p, (timeoutSec + 15) * 1000);
                 if (resp == null)
                 {
-                    outRes.Error = IsAlive ? ("Timed out after " + timeoutSec + "s.") : "ACP connection closed.";
+                    bool alive = IsAlive;
+                    outRes.Error = alive ? ("Timed out after " + timeoutSec + "s.") : "ACP connection closed.";
                     Storage.Log("AcpClient RunPrompt failed (" + sessionId + "): " + outRes.Error);
+                    // Stop the agent turn inside the shared daemon so a timed-out task doesn't keep running tools/tokens
+                    if (alive) CancelSession(sessionId);
                     return outRes;
                 }
 

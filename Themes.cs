@@ -219,10 +219,11 @@ namespace AgyDeck
 
         public static ResourceDictionary BuildControlStyles(ThemePalette p)
         {
-            string thumb = ThemePalette.Hex(p.IsDark ? ThemePalette.Parse("#485060") : ThemePalette.Parse("#BDB5A5"));
-            string thumbHover = ThemePalette.Hex(p.IsDark ? ThemePalette.Parse("#626C80") : ThemePalette.Parse("#9A9180"));
+            string thumb = ThemePalette.Hex(p.IsDark ? ThemePalette.Parse("#485060") : ThemePalette.Parse("#C4BBA8"));
+            string thumbHover = ThemePalette.Hex(p.IsDark ? ThemePalette.Parse("#667085") : ThemePalette.Parse("#9A907E"));
             string surf = ThemePalette.Hex(p.SurfaceColor);
             string surfAlt = ThemePalette.Hex(p.SurfaceAltColor);
+            string surfHover = ThemePalette.Hex(p.IsDark ? ThemePalette.Parse("#232730") : ThemePalette.Parse("#ECE6D8"));
             string inputBg = ThemePalette.Hex(p.InputBgColor);
             string ink = ThemePalette.Hex(p.InkColor);
             string muted = ThemePalette.Hex(p.MutedColor);
@@ -233,19 +234,20 @@ namespace AgyDeck
 @"<ResourceDictionary xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'
                      xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml'>
   <Style TargetType='{x:Type ScrollBar}'>
-    <Setter Property='Width' Value='7'/>
-    <Setter Property='MinWidth' Value='7'/>
+    <Setter Property='Width' Value='6'/>
+    <Setter Property='MinWidth' Value='6'/>
     <Setter Property='Background' Value='Transparent'/>
+    <Setter Property='Opacity' Value='0.78'/>
     <Setter Property='Template'>
       <Setter.Value>
         <ControlTemplate TargetType='{x:Type ScrollBar}'>
           <Grid Background='Transparent' SnapsToDevicePixels='true' UseLayoutRounding='True'>
-            <Track x:Name='PART_Track' IsDirectionReversed='true' Margin='1,2,1,2'>
+            <Track x:Name='PART_Track' IsDirectionReversed='true' Margin='1,4,1,4'>
               <Track.Thumb>
                 <Thumb>
                   <Thumb.Template>
                     <ControlTemplate TargetType='{x:Type Thumb}'>
-                      <Border x:Name='Tb' CornerRadius='3' Background='" + thumb + @"'/>
+                      <Border x:Name='Tb' CornerRadius='2.5' Background='" + thumb + @"'/>
                       <ControlTemplate.Triggers>
                         <Trigger Property='IsMouseOver' Value='True'>
                           <Setter TargetName='Tb' Property='Background' Value='" + thumbHover + @"'/>
@@ -260,15 +262,85 @@ namespace AgyDeck
         </ControlTemplate>
       </Setter.Value>
     </Setter>
+    <Style.Triggers>
+      <Trigger Property='Orientation' Value='Horizontal'>
+        <Setter Property='Width' Value='Auto'/>
+        <Setter Property='MinWidth' Value='0'/>
+        <Setter Property='Height' Value='6'/>
+        <Setter Property='MinHeight' Value='6'/>
+        <Setter Property='Template'>
+          <Setter.Value>
+            <ControlTemplate TargetType='{x:Type ScrollBar}'>
+              <Grid Background='Transparent' SnapsToDevicePixels='true' UseLayoutRounding='True'>
+                <Track x:Name='PART_Track' IsDirectionReversed='false' Margin='4,1,4,1'>
+                  <Track.Thumb>
+                    <Thumb>
+                      <Thumb.Template>
+                        <ControlTemplate TargetType='{x:Type Thumb}'>
+                          <Border x:Name='Tb' CornerRadius='2.5' Background='" + thumb + @"'/>
+                          <ControlTemplate.Triggers>
+                            <Trigger Property='IsMouseOver' Value='True'>
+                              <Setter TargetName='Tb' Property='Background' Value='" + thumbHover + @"'/>
+                            </Trigger>
+                          </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                      </Thumb.Template>
+                    </Thumb>
+                  </Track.Thumb>
+                </Track>
+              </Grid>
+            </ControlTemplate>
+          </Setter.Value>
+        </Setter>
+      </Trigger>
+    </Style.Triggers>
+  </Style>
+
+  <Style TargetType='{x:Type ScrollViewer}'>
+    <Setter Property='Template'>
+      <Setter.Value>
+        <ControlTemplate TargetType='{x:Type ScrollViewer}'>
+          <Grid Background='{TemplateBinding Background}'>
+            <Grid.RowDefinitions>
+              <RowDefinition Height='*'/>
+              <RowDefinition Height='Auto'/>
+            </Grid.RowDefinitions>
+            <ScrollContentPresenter Grid.Row='0'
+                                    Margin='{TemplateBinding Padding}'
+                                    Content='{TemplateBinding Content}'
+                                    ContentTemplate='{TemplateBinding ContentTemplate}'
+                                    CanContentScroll='{TemplateBinding CanContentScroll}'/>
+            <ScrollBar x:Name='PART_VerticalScrollBar'
+                       Grid.Row='0'
+                       HorizontalAlignment='Right'
+                       Margin='0,2,2,2'
+                       Value='{TemplateBinding VerticalOffset}'
+                       Maximum='{TemplateBinding ScrollableHeight}'
+                       ViewportSize='{TemplateBinding ViewportHeight}'
+                       Visibility='{TemplateBinding ComputedVerticalScrollBarVisibility}'/>
+            <ScrollBar x:Name='PART_HorizontalScrollBar'
+                       Grid.Row='1'
+                       Orientation='Horizontal'
+                       Margin='4,1,4,2'
+                       Value='{TemplateBinding HorizontalOffset}'
+                       Maximum='{TemplateBinding ScrollableWidth}'
+                       ViewportSize='{TemplateBinding ViewportWidth}'
+                       Visibility='{TemplateBinding ComputedHorizontalScrollBarVisibility}'/>
+          </Grid>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
   </Style>
 
   <Style TargetType='{x:Type ComboBox}'>
     <Setter Property='Foreground' Value='" + ink + @"'/>
-    <Setter Property='Background' Value='" + inputBg + @"'/>
-    <Setter Property='BorderBrush' Value='" + bSoft + @"'/>
+    <Setter Property='Background' Value='" + surfAlt + @"'/>
+    <Setter Property='BorderBrush' Value='Transparent'/>
     <Setter Property='BorderThickness' Value='1'/>
-    <Setter Property='FontSize' Value='11.5'/>
-    <Setter Property='Padding' Value='8,4'/>
+    <Setter Property='FontSize' Value='11.2'/>
+    <Setter Property='FontWeight' Value='Medium'/>
+    <Setter Property='Padding' Value='8,0,22,0'/>
+    <Setter Property='Cursor' Value='Hand'/>
     <Setter Property='SnapsToDevicePixels' Value='True'/>
     <Setter Property='Template'>
       <Setter.Value>
@@ -278,27 +350,37 @@ namespace AgyDeck
                           IsChecked='{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}'>
               <ToggleButton.Template>
                 <ControlTemplate TargetType='{x:Type ToggleButton}'>
-                  <Border x:Name='Bd' CornerRadius='6' Background='" + inputBg + @"' BorderBrush='" + bSoft + @"' BorderThickness='1' Padding='8,4,22,4'>
-                    <Grid>
-                      <Path Data='M 0 0 L 4 4 L 8 0' Stroke='" + muted + @"' StrokeThickness='1.5'
-                            HorizontalAlignment='Right' VerticalAlignment='Center' Margin='0,0,-14,0'/>
-                    </Grid>
+                  <Border x:Name='Bd' CornerRadius='7' Background='" + surfHover + @"' BorderBrush='" + bSoft + @"' BorderThickness='1' Padding='8,0,20,0'>
+                    <Path x:Name='Chev' Data='M 0 0 L 3.5 3.5 L 7 0' Stroke='" + muted + @"' StrokeThickness='1.4'
+                          StrokeStartLineCap='Round' StrokeEndLineCap='Round' StrokeLineJoin='Round'
+                          HorizontalAlignment='Right' VerticalAlignment='Center' Margin='0,0,-12,0'/>
                   </Border>
                   <ControlTemplate.Triggers>
                     <Trigger Property='IsMouseOver' Value='True'>
                       <Setter TargetName='Bd' Property='BorderBrush' Value='" + accent + @"'/>
+                      <Setter TargetName='Chev' Property='Stroke' Value='" + ink + @"'/>
+                    </Trigger>
+                    <Trigger Property='IsChecked' Value='True'>
+                      <Setter TargetName='Bd' Property='BorderBrush' Value='" + accent + @"'/>
+                      <Setter TargetName='Chev' Property='Stroke' Value='" + accent + @"'/>
                     </Trigger>
                   </ControlTemplate.Triggers>
                 </ControlTemplate>
               </ToggleButton.Template>
             </ToggleButton>
-            <ContentPresenter IsHitTestVisible='False' Margin='8,4,22,4' VerticalAlignment='Center' HorizontalAlignment='Left'
+            <ContentPresenter IsHitTestVisible='False' Margin='9,0,21,0' VerticalAlignment='Center' HorizontalAlignment='Left'
                               Content='{TemplateBinding SelectionBoxItem}'
-                              ContentTemplate='{TemplateBinding SelectionBoxItemTemplate}'/>
+                              ContentTemplate='{TemplateBinding SelectionBoxItemTemplate}'>
+              <ContentPresenter.Resources>
+                <Style TargetType='{x:Type TextBlock}'>
+                  <Setter Property='TextTrimming' Value='CharacterEllipsis'/>
+                </Style>
+              </ContentPresenter.Resources>
+            </ContentPresenter>
             <Popup x:Name='Popup' Placement='Bottom' IsOpen='{TemplateBinding IsDropDownOpen}'
                    AllowsTransparency='True' Focusable='False' PopupAnimation='Fade'>
-              <Border Margin='0,3,0,0' MinWidth='{TemplateBinding ActualWidth}' MaxHeight='260'
-                      CornerRadius='8' Background='" + surf + @"' BorderBrush='" + bSoft + @"' BorderThickness='1'>
+              <Border Margin='0,4,0,0' MinWidth='{TemplateBinding ActualWidth}' MaxHeight='260'
+                      CornerRadius='9' Background='" + surf + @"' BorderBrush='" + bSoft + @"' BorderThickness='1'>
                 <ScrollViewer VerticalScrollBarVisibility='Auto' CanContentScroll='False' PanningMode='VerticalOnly' Margin='3'>
                   <StackPanel IsItemsHost='True'/>
                 </ScrollViewer>
@@ -313,12 +395,13 @@ namespace AgyDeck
   <Style TargetType='{x:Type ComboBoxItem}'>
     <Setter Property='Foreground' Value='" + ink + @"'/>
     <Setter Property='Background' Value='Transparent'/>
-    <Setter Property='Padding' Value='8,5'/>
-    <Setter Property='FontSize' Value='11.5'/>
+    <Setter Property='Padding' Value='9,5.5'/>
+    <Setter Property='FontSize' Value='11.4'/>
+    <Setter Property='Cursor' Value='Hand'/>
     <Setter Property='Template'>
       <Setter.Value>
         <ControlTemplate TargetType='{x:Type ComboBoxItem}'>
-          <Border x:Name='Bd' CornerRadius='5' Background='{TemplateBinding Background}' Padding='{TemplateBinding Padding}'>
+          <Border x:Name='Bd' CornerRadius='6' Background='{TemplateBinding Background}' Padding='{TemplateBinding Padding}'>
             <ContentPresenter/>
           </Border>
           <ControlTemplate.Triggers>
@@ -362,20 +445,50 @@ namespace AgyDeck
 
   <Style TargetType='{x:Type TextBox}'>
     <Setter Property='FocusVisualStyle' Value='{x:Null}'/>
+    <Setter Property='VerticalContentAlignment' Value='Top'/>
     <Setter Property='Template'>
       <Setter.Value>
         <ControlTemplate TargetType='{x:Type TextBox}'>
           <Border x:Name='Bd' CornerRadius='8' Background='{TemplateBinding Background}'
                   BorderBrush='{TemplateBinding BorderBrush}' BorderThickness='{TemplateBinding BorderThickness}'
                   SnapsToDevicePixels='True'>
-            <ScrollViewer x:Name='PART_ContentHost' Margin='{TemplateBinding Padding}'/>
+            <Grid>
+              <ScrollViewer x:Name='PART_ContentHost' Padding='{TemplateBinding Padding}'
+                            VerticalAlignment='{TemplateBinding VerticalContentAlignment}'/>
+              <TextBlock x:Name='Placeholder'
+                         Text='{TemplateBinding Tag}'
+                         Margin='{TemplateBinding Padding}'
+                         Padding='2,0,2,0'
+                         FontFamily='{TemplateBinding FontFamily}'
+                         FontSize='{TemplateBinding FontSize}'
+                         Foreground='" + muted + @"'
+                         Opacity='0.72'
+                         TextWrapping='{TemplateBinding TextWrapping}'
+                         VerticalAlignment='{TemplateBinding VerticalContentAlignment}'
+                         HorizontalAlignment='Left'
+                         IsHitTestVisible='False'
+                         Visibility='Collapsed'/>
+            </Grid>
           </Border>
           <ControlTemplate.Triggers>
-            <Trigger Property='IsKeyboardFocused' Value='True'>
-              <Setter TargetName='Bd' Property='BorderBrush' Value='" + accent + @"'/>
+            <Trigger Property='Text' Value=''>
+              <Setter TargetName='Placeholder' Property='Visibility' Value='Visible'/>
+            </Trigger>
+            <Trigger Property='Text' Value='{x:Null}'>
+              <Setter TargetName='Placeholder' Property='Visibility' Value='Visible'/>
+            </Trigger>
+            <Trigger Property='Tag' Value='{x:Null}'>
+              <Setter TargetName='Placeholder' Property='Visibility' Value='Collapsed'/>
+            </Trigger>
+            <Trigger Property='Tag' Value=''>
+              <Setter TargetName='Placeholder' Property='Visibility' Value='Collapsed'/>
             </Trigger>
             <Trigger Property='IsReadOnly' Value='True'>
+              <Setter TargetName='Placeholder' Property='Visibility' Value='Collapsed'/>
               <Setter TargetName='Bd' Property='CornerRadius' Value='4'/>
+            </Trigger>
+            <Trigger Property='IsKeyboardFocused' Value='True'>
+              <Setter TargetName='Bd' Property='BorderBrush' Value='" + accent + @"'/>
             </Trigger>
           </ControlTemplate.Triggers>
         </ControlTemplate>
@@ -390,6 +503,73 @@ namespace AgyDeck
     <Setter Property='BorderThickness' Value='1'/>
     <Setter Property='Padding' Value='8,4'/>
     <Setter Property='FontSize' Value='11'/>
+  </Style>
+
+  <Style TargetType='{x:Type ContextMenu}'>
+    <Setter Property='Background' Value='" + surf + @"'/>
+    <Setter Property='Foreground' Value='" + ink + @"'/>
+    <Setter Property='BorderBrush' Value='" + bSoft + @"'/>
+    <Setter Property='BorderThickness' Value='1'/>
+    <Setter Property='Padding' Value='3'/>
+    <Setter Property='HasDropShadow' Value='True'/>
+    <Setter Property='Template'>
+      <Setter.Value>
+        <ControlTemplate TargetType='{x:Type ContextMenu}'>
+          <Border CornerRadius='9' Background='{TemplateBinding Background}'
+                  BorderBrush='{TemplateBinding BorderBrush}' BorderThickness='{TemplateBinding BorderThickness}'
+                  Padding='{TemplateBinding Padding}' SnapsToDevicePixels='True'>
+            <StackPanel IsItemsHost='True' KeyboardNavigation.DirectionalNavigation='Cycle'/>
+          </Border>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+
+  <Style TargetType='{x:Type MenuItem}'>
+    <Setter Property='Foreground' Value='" + ink + @"'/>
+    <Setter Property='Background' Value='Transparent'/>
+    <Setter Property='FontSize' Value='11.2'/>
+    <Setter Property='Padding' Value='9,5'/>
+    <Setter Property='Cursor' Value='Hand'/>
+    <Setter Property='Template'>
+      <Setter.Value>
+        <ControlTemplate TargetType='{x:Type MenuItem}'>
+          <Border x:Name='Bd' CornerRadius='6' Background='{TemplateBinding Background}' Padding='{TemplateBinding Padding}' Margin='0,1'>
+            <Grid>
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width='16'/>
+                <ColumnDefinition Width='*'/>
+              </Grid.ColumnDefinitions>
+              <TextBlock x:Name='Chk' Grid.Column='0' Text='&#x2713;' FontSize='10.5' FontWeight='Bold'
+                         Foreground='" + accent + @"' VerticalAlignment='Center' Visibility='Collapsed'/>
+              <ContentPresenter Grid.Column='1' ContentSource='Header' VerticalAlignment='Center' RecognizesAccessKey='True'/>
+            </Grid>
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property='IsChecked' Value='True'>
+              <Setter TargetName='Chk' Property='Visibility' Value='Visible'/>
+            </Trigger>
+            <Trigger Property='IsHighlighted' Value='True'>
+              <Setter TargetName='Bd' Property='Background' Value='" + surfAlt + @"'/>
+            </Trigger>
+            <Trigger Property='IsEnabled' Value='False'>
+              <Setter Property='Foreground' Value='" + muted + @"'/>
+              <Setter Property='Opacity' Value='0.65'/>
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+
+  <Style TargetType='{x:Type Separator}'>
+    <Setter Property='Template'>
+      <Setter.Value>
+        <ControlTemplate TargetType='{x:Type Separator}'>
+          <Border Height='1' Background='" + bSoft + @"' Margin='6,3'/>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
   </Style>
 </ResourceDictionary>";
 

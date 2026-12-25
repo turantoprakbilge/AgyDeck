@@ -24,9 +24,12 @@ namespace AgyDeck
         private readonly AppController _app;
         private ThemePalette _palette;
 
+        private Grid _rootGrid;
+        private TranslateTransform _windowSlide;
         private Border _frame;
         private DockPanel _shell;
         private Border _headerBar;
+        private Border _quotaPill;
         private TextBlock _quotaPillText;
         private Border _quietBtn;
         private TextBlock _quietBtnText;
@@ -37,11 +40,35 @@ namespace AgyDeck
 
         private readonly Dictionary<string, Border> _tabButtons = new Dictionary<string, Border>();
         private readonly Dictionary<string, TextBlock> _tabLabels = new Dictionary<string, TextBlock>();
+        private Border _tasksBadge;
+        private TextBlock _tasksBadgeText;
+        private Border _composerCard;
         private string _activeTab = "tasks";
         private ContentControl _bodyHost;
         private TranslateTransform _bodySlide;
         private bool _hasNativeBorder = false;
         private bool _initialized = false;
+        private bool _isClosingAnim = false;
+        private int _suppressBlurHideCount = 0;
+        private bool _activePopupOpen = false;
+        private string _lastExpandedCardId = "";
+        private string _renamingTaskId = "";
+        private string _taskSearchQuery = "";
+        private TextBox _taskSearchBox;
+        private TextBlock _taskSearchClear;
+        private readonly DispatcherTimer _searchTimer;
+        private readonly HashSet<string> _expandedLogTaskIds = new HashSet<string>();
+        private readonly Dictionary<string, string> _followUpModels = new Dictionary<string, string>();
+        private readonly List<Ellipse> _pulsingDots = new List<Ellipse>();
+
+        // Slash command autocomplete popup state
+        private Popup _slashPopup;
+        private Border _slashPopupBorder;
+        private TranslateTransform _slashPopupSlide;
+        private StackPanel _slashListPanel;
+        private List<SlashCommandInfo> _slashMatches = new List<SlashCommandInfo>();
+        private int _slashSelectedIndex = 0;
+        private bool _suppressSlashUpdate = false;
 
         // Tasks tab state
         private TextBox _promptBox;
@@ -131,13 +158,23 @@ namespace AgyDeck
             Topmost = _app.Settings.AlwaysOnTop;
             ResizeMode = ResizeMode.NoResize;
             AllowDrop = true;
-            Width = _app.Settings.DrawerWide ? 516 : 392;
-            Height = 588;
+            Width = _app.Settings.DrawerWidth > 0 ? _app.Settings.DrawerWidth : (_app.Settings.DrawerWide ? 580 : 408);
+            Height = _app.Settings.DrawerHeight > 0 ? _app.Settings.DrawerHeight : (_app.Settings.DrawerWide ? 740 : 604);
+            MinWidth = 360;
+            MinHeight = 420;
 
             BuildShell();
             ApplyThemeInternal();
             SwitchTab("tasks");
             _initialized = true;
+
+            _searchTimer = new DispatcherTimer();
+            _searchTimer.Interval = TimeSpan.FromMilliseconds(110);
+            _searchTimer.Tick += delegate
+            {
+                _searchTimer.Stop();
+                RefreshTasksUI();
+            };
 
             DragOver += delegate(object s, DragEventArgs e)
             {
@@ -158,9 +195,37 @@ namespace AgyDeck
             {
                 if (e.Key == Key.Escape)
                 {
-                    Hide();
+                    if (_slashPopup != null && _slashPopup.IsOpen)
+                    {
+                        CloseSlashPopup();
+                        e.Handled = true;
+                        return;
+                    }
+                    if (!string.IsNullOrEmpty(_renamingTaskId))
+                    {
+                        _renamingTaskId = "";
+                        RefreshTasksUI();
+                        e.Handled = true;
+                        return;
+                    }
+                    HideAnimated();
                     e.Handled = true;
                 }
+            };
+
+            Deactivated += delegate
+            {
+                CloseSlashPopup();
+                if (!_app.Settings.AutoHideOnBlur || _app.Settings.AlwaysOnTop || _suppressBlurHideCount > 0 || _activePopupOpen)
+                    return;
+                DispatcherTimer blurCheck = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(95) };
+                blurCheck.Tick += delegate
+                {
+                    blurCheck.Stop();
+                    if (!IsActive && IsVisible && _app.Settings.AutoHideOnBlur && !_app.Settings.AlwaysOnTop && _suppressBlurHideCount == 0 && !_activePopupOpen)
+                        HideAnimated();
+                };
+                blurCheck.Start();
             };
 
             _streamFlushTimer = new DispatcherTimer();
@@ -174,9 +239,73 @@ namespace AgyDeck
             {
                 if (IsVisible && _liveTimerLabels.Count > 0) _tickTimer.Start();
                 else _tickTimer.Stop();
-                if (!IsVisible) _streamFlushTimer.Stop();
-                else if (_dirtyStreamTaskIds.Count > 0) FlushDirtyStreams();
+                if (!IsVisible)
+                {
+                    _streamFlushTimer.Stop();
+                    CloseSlashPopup();
+                    StopRunningPulseDots();
+                }
+                else
+                {
+                    if (_dirtyStreamTaskIds.Count > 0) FlushDirtyStreams();
+                    StartRunningPulseDots();
+                }
             };
+        }
+
+        public void SuppressBlurHide(bool suppress)
+        {
+            if (suppress) _suppressBlurHideCount++;
+            else if (_suppressBlurHideCount > 0) _suppressBlurHideCount--;
+        }
+
+        public void ShowAnimated()
+        {
+            _isClosingAnim = false;
+            if (_rootGrid != null)
+            {
+                _rootGrid.BeginAnimation(UIElement.OpacityProperty, null);
+                _windowSlide.BeginAnimation(TranslateTransform.YProperty, null);
+                _rootGrid.Opacity = 0.0;
+                _windowSlide.Y = 12.0;
+            }
+            if (!IsVisible) Show();
+            if (_rootGrid != null)
+            {
+                CubicEase ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+                _rootGrid.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(160)) { EasingFunction = ease });
+                _windowSlide.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(12.0, 0.0, TimeSpan.FromMilliseconds(180)) { EasingFunction = ease });
+            }
+        }
+
+        public void HideAnimated()
+        {
+            if (!IsVisible) return;
+            CloseSlashPopup();
+            if (_rootGrid == null)
+            {
+                Hide();
+                return;
+            }
+            if (_isClosingAnim) return;
+            _isClosingAnim = true;
+            CubicEase ease = new CubicEase { EasingMode = EasingMode.EaseIn };
+            DoubleAnimation fade = new DoubleAnimation(_rootGrid.Opacity, 0.0, TimeSpan.FromMilliseconds(105)) { EasingFunction = ease };
+            DoubleAnimation slide = new DoubleAnimation(_windowSlide.Y, 8.0, TimeSpan.FromMilliseconds(105)) { EasingFunction = ease };
+            fade.Completed += delegate
+            {
+                if (_isClosingAnim)
+                {
+                    _isClosingAnim = false;
+                    Hide();
+                    _rootGrid.BeginAnimation(UIElement.OpacityProperty, null);
+                    _windowSlide.BeginAnimation(TranslateTransform.YProperty, null);
+                    _rootGrid.Opacity = 1.0;
+                    _windowSlide.Y = 0.0;
+                }
+            };
+            _rootGrid.BeginAnimation(UIElement.OpacityProperty, fade);
+            _windowSlide.BeginAnimation(TranslateTransform.YProperty, slide);
         }
 
         protected override void OnSourceInitialized(EventArgs e)
@@ -205,7 +334,7 @@ namespace AgyDeck
             // Header bar
             _headerBar = new Border
             {
-                Padding = new Thickness(13, 9, 10, 9),
+                Padding = new Thickness(14, 10, 10, 10),
                 CornerRadius = new CornerRadius(0)
             };
             DockPanel.SetDock(_headerBar, Dock.Top);
@@ -218,15 +347,20 @@ namespace AgyDeck
 
             _quietBtn = MakeHeaderIcon("\uD83D\uDD14", "Quiet / Do Not Disturb", out _quietBtnText, delegate { _app.ToggleQuietMode(); });
             _pinBtn = MakeHeaderIcon("\uD83D\uDCCC", "Always on top", out _pinBtnText, delegate { _app.ToggleAlwaysOnTop(); });
-            _wideBtn = MakeHeaderIcon("\u2194", "Toggle compact / wide", out _wideBtnText, delegate
+            _wideBtn = MakeHeaderIcon("\u2194", "Toggle compact / reading size", out _wideBtnText, delegate
             {
                 _app.Settings.DrawerWide = !_app.Settings.DrawerWide;
+                _app.Settings.DrawerWidth = 0;
+                _app.Settings.DrawerHeight = 0;
                 _app.SaveSettings();
-                Width = _app.Settings.DrawerWide ? 516 : 392;
+                double tw = _app.Settings.DrawerWide ? 580 : 408;
+                double th = _app.Settings.DrawerWide ? 740 : 604;
+                Width = tw;
+                Height = th;
                 _app.RepositionOverlays();
             });
             TextBlock minTxt;
-            Border minBtn = MakeHeaderIcon("\u2013", "Collapse to companion (Esc)", out minTxt, delegate { Hide(); });
+            Border minBtn = MakeHeaderIcon("\u2013", "Collapse to companion (Esc)", out minTxt, delegate { HideAnimated(); });
 
             hdrActions.Children.Add(_quietBtn);
             hdrActions.Children.Add(_pinBtn);
@@ -240,7 +374,7 @@ namespace AgyDeck
             {
                 Data = Geometry.Parse("M 0,-7 L 2.2,-2.2 L 7,0 L 2.2,2.2 L 0,7 L -2.2,2.2 L -7,0 L -2.2,-2.2 Z"),
                 Fill = ThemePalette.Make(ThemePalette.Parse("#DF7A58")),
-                Margin = new Thickness(6, 7, 8, 7),
+                Margin = new Thickness(2, 6, 8, 6),
                 VerticalAlignment = VerticalAlignment.Center
             };
             brand.Children.Add(spark);
@@ -256,12 +390,14 @@ namespace AgyDeck
             title.SetResourceReference(TextBlock.ForegroundProperty, "HeaderInkBrush");
             brand.Children.Add(title);
 
-            Border quotaPill = new Border
+            _quotaPill = new Border
             {
-                CornerRadius = new CornerRadius(9),
-                Padding = new Thickness(7, 2, 7, 2),
-                Margin = new Thickness(9, 0, 0, 0),
-                Background = ThemePalette.MakeAlpha(Colors.White, 30),
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(8, 2.5, 8, 2.5),
+                Margin = new Thickness(10, 0, 0, 0),
+                Background = ThemePalette.MakeAlpha(Colors.White, 22),
+                BorderBrush = ThemePalette.MakeAlpha(Colors.White, 34),
+                BorderThickness = new Thickness(1),
                 Cursor = Cursors.Hand,
                 ToolTip = "Live Antigravity quota (click to view details)"
             };
@@ -273,9 +409,10 @@ namespace AgyDeck
                 Foreground = Brushes.White,
                 VerticalAlignment = VerticalAlignment.Center
             };
-            quotaPill.Child = _quotaPillText;
-            quotaPill.MouseLeftButtonUp += delegate { SwitchTab("quota"); };
-            brand.Children.Add(quotaPill);
+            _quotaPill.Child = _quotaPillText;
+            _quotaPill.MouseLeftButtonUp += delegate { SwitchTab("quota"); };
+            AttachPressScale(_quotaPill);
+            brand.Children.Add(_quotaPill);
 
             hdrRow.Children.Add(brand);
             _headerBar.Child = hdrRow;
@@ -284,7 +421,7 @@ namespace AgyDeck
             // Tab strip
             Border tabBar = new Border
             {
-                Padding = new Thickness(10, 6, 10, 0),
+                Padding = new Thickness(12, 4, 12, 0),
                 BorderThickness = new Thickness(0, 0, 0, 1)
             };
             tabBar.SetResourceReference(Border.BackgroundProperty, "SurfaceBrush");
@@ -304,7 +441,119 @@ namespace AgyDeck
             _bodyHost = new ContentControl { RenderTransform = _bodySlide };
             _shell.Children.Add(_bodyHost);
 
-            Content = _frame;
+            _windowSlide = new TranslateTransform(0, 0);
+            _rootGrid = new Grid { RenderTransform = _windowSlide };
+            _rootGrid.Children.Add(_frame);
+            AddResizeGrips(_rootGrid);
+            Content = _rootGrid;
+        }
+
+        private void AddResizeGrips(Grid host)
+        {
+            const double edge = 5.0;
+            const double corner = 11.0;
+
+            AddEdgeGrip(host, HorizontalAlignment.Stretch, VerticalAlignment.Top, double.NaN, edge, Cursors.SizeNS, false, false, true, false);
+            AddEdgeGrip(host, HorizontalAlignment.Stretch, VerticalAlignment.Bottom, double.NaN, edge, Cursors.SizeNS, false, false, false, true);
+            AddEdgeGrip(host, HorizontalAlignment.Left, VerticalAlignment.Stretch, edge, double.NaN, Cursors.SizeWE, true, false, false, false);
+            AddEdgeGrip(host, HorizontalAlignment.Right, VerticalAlignment.Stretch, edge, double.NaN, Cursors.SizeWE, false, true, false, false);
+
+            AddEdgeGrip(host, HorizontalAlignment.Left, VerticalAlignment.Top, corner, corner, Cursors.SizeNWSE, true, false, true, false);
+            AddEdgeGrip(host, HorizontalAlignment.Right, VerticalAlignment.Top, corner, corner, Cursors.SizeNESW, false, true, true, false);
+            AddEdgeGrip(host, HorizontalAlignment.Left, VerticalAlignment.Bottom, corner, corner, Cursors.SizeNESW, true, false, false, true);
+            AddEdgeGrip(host, HorizontalAlignment.Right, VerticalAlignment.Bottom, corner, corner, Cursors.SizeNWSE, false, true, false, true);
+        }
+
+        private void AddEdgeGrip(Grid host, HorizontalAlignment ha, VerticalAlignment va, double w, double h, Cursor cur,
+            bool left, bool right, bool top, bool bottom)
+        {
+            Thumb t = new Thumb
+            {
+                HorizontalAlignment = ha,
+                VerticalAlignment = va,
+                Cursor = cur,
+                Opacity = 0.0,
+                Background = Brushes.Transparent,
+                Focusable = false,
+                ToolTip = null
+            };
+            if (!double.IsNaN(w)) t.Width = w;
+            if (!double.IsNaN(h)) t.Height = h;
+
+            t.DragDelta += delegate(object s, DragDeltaEventArgs e)
+            {
+                Rect wa = ScreenDpi.GetWorkAreaDip(this, ScreenDpi.DipToPx(this, Left + Width * 0.5, Top + Height * 0.5));
+                double maxW = Math.Max(360, wa.Width - 12);
+                double maxH = Math.Max(420, wa.Height - 12);
+                double newL = Left, newT = Top, newW = Width, newH = Height;
+
+                if (right) newW = Math.Max(360, Math.Min(maxW, newW + e.HorizontalChange));
+                if (left)
+                {
+                    double targetW = Math.Max(360, Math.Min(maxW, newW - e.HorizontalChange));
+                    newL += (newW - targetW);
+                    newW = targetW;
+                }
+                if (bottom) newH = Math.Max(420, Math.Min(maxH, newH + e.VerticalChange));
+                if (top)
+                {
+                    double targetH = Math.Max(420, Math.Min(maxH, newH - e.VerticalChange));
+                    newT += (newH - targetH);
+                    newH = targetH;
+                }
+
+                if (newL < wa.Left + 4) { double diff = (wa.Left + 4) - newL; newL = wa.Left + 4; if (left) newW = Math.Max(360, newW - diff); }
+                if (newT < wa.Top + 4) { double diff = (wa.Top + 4) - newT; newT = wa.Top + 4; if (top) newH = Math.Max(420, newH - diff); }
+                if (newL + newW > wa.Right - 4) newW = Math.Max(360, wa.Right - 4 - newL);
+                if (newT + newH > wa.Bottom - 4) newH = Math.Max(420, wa.Bottom - 4 - newT);
+
+                Left = newL;
+                Top = newT;
+                Width = newW;
+                Height = newH;
+            };
+            t.DragCompleted += delegate
+            {
+                _app.Settings.DrawerWidth = Math.Round(Width);
+                _app.Settings.DrawerHeight = Math.Round(Height);
+                _app.SaveSettings();
+            };
+            host.Children.Add(t);
+        }
+
+        private static void AttachPressScale(FrameworkElement el)
+        {
+            if (el == null) return;
+            el.RenderTransformOrigin = new Point(0.5, 0.5);
+            ScaleTransform st = el.RenderTransform as ScaleTransform;
+            if (st == null)
+            {
+                st = new ScaleTransform(1.0, 1.0);
+                el.RenderTransform = st;
+            }
+            el.PreviewMouseLeftButtonDown += delegate
+            {
+                CubicEase ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+                st.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.94, TimeSpan.FromMilliseconds(70)) { EasingFunction = ease });
+                st.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.94, TimeSpan.FromMilliseconds(70)) { EasingFunction = ease });
+            };
+            Action release = delegate
+            {
+                CubicEase ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+                st.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(1.0, TimeSpan.FromMilliseconds(120)) { EasingFunction = ease });
+                st.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(1.0, TimeSpan.FromMilliseconds(120)) { EasingFunction = ease });
+            };
+            el.PreviewMouseLeftButtonUp += delegate { release(); };
+            el.MouseLeave += delegate { release(); };
+        }
+
+        private static void FadeReveal(UIElement el, TranslateTransform tx, double offsetY, int durationMs)
+        {
+            if (el == null) return;
+            CubicEase ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+            el.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(durationMs)) { EasingFunction = ease });
+            if (tx != null)
+                tx.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(offsetY, 0.0, TimeSpan.FromMilliseconds(durationMs + 20)) { EasingFunction = ease });
         }
 
         private Border MakeHeaderIcon(string glyph, string tooltip, out TextBlock tb, Action onClick)
@@ -336,6 +585,7 @@ namespace AgyDeck
                 if (onClick != null) onClick();
                 e.Handled = true;
             };
+            AttachPressScale(b);
             return b;
         }
 
@@ -343,20 +593,45 @@ namespace AgyDeck
         {
             Border b = new Border
             {
-                Padding = new Thickness(11, 6, 11, 7),
-                Margin = new Thickness(0, 0, 4, 0),
+                Padding = new Thickness(10, 7, 10, 8),
+                Margin = new Thickness(0, 0, 6, 0),
                 BorderThickness = new Thickness(0, 0, 0, 2),
                 BorderBrush = Brushes.Transparent,
+                Background = Brushes.Transparent,
                 Cursor = Cursors.Hand
             };
+            StackPanel sp = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             TextBlock tb = new TextBlock
             {
                 Text = label,
                 FontFamily = Themes.UiFont(),
                 FontSize = 11.8,
-                FontWeight = FontWeights.SemiBold
+                FontWeight = FontWeights.SemiBold,
+                VerticalAlignment = VerticalAlignment.Center
             };
-            b.Child = tb;
+            sp.Children.Add(tb);
+            if (key == "tasks")
+            {
+                _tasksBadgeText = new TextBlock
+                {
+                    Text = "",
+                    FontFamily = Themes.MonoFont(),
+                    FontSize = 9.2,
+                    FontWeight = FontWeights.Bold,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                _tasksBadge = new Border
+                {
+                    CornerRadius = new CornerRadius(8),
+                    Padding = new Thickness(5.5, 1, 5.5, 1),
+                    Margin = new Thickness(5, 0, 0, 0),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Visibility = Visibility.Collapsed,
+                    Child = _tasksBadgeText
+                };
+                sp.Children.Add(_tasksBadge);
+            }
+            b.Child = sp;
             b.MouseLeftButtonUp += delegate { SwitchTab(key); };
             _tabButtons[key] = b;
             _tabLabels[key] = tb;
@@ -365,11 +640,18 @@ namespace AgyDeck
 
         public void ApplyTheme(ThemePalette palette)
         {
+            string draftText = (_activeTab == "tasks" && _promptBox != null) ? _promptBox.Text : null;
+            int draftCaret = (_activeTab == "tasks" && _promptBox != null) ? _promptBox.CaretIndex : 0;
             _palette = palette;
             Topmost = _app.Settings.AlwaysOnTop;
             _markdownHosts.Clear();
             ApplyThemeInternal();
             SwitchTab(_activeTab);
+            if (draftText != null && _promptBox != null)
+            {
+                _promptBox.Text = draftText;
+                _promptBox.CaretIndex = Math.Min(draftCaret, draftText.Length);
+            }
         }
 
         private void ApplyThemeInternal()
@@ -392,7 +674,6 @@ namespace AgyDeck
             _quietBtnText.Text = _app.Settings.QuietMode ? "\uD83D\uDD15" : "\uD83D\uDD14";
             _quietBtnText.Opacity = _app.Settings.QuietMode ? 1.0 : 0.85;
             _pinBtnText.Opacity = _app.Settings.AlwaysOnTop ? 1.0 : 0.45;
-            _wideBtnText.Text = _app.Settings.DrawerWide ? "\u2192\u2190" : "\u2194";
 
             UpdateHeaderStatusIcons();
             UpdateTabStyles();
@@ -412,12 +693,20 @@ namespace AgyDeck
             if (usage == null || usage.Count == 0)
             {
                 _quotaPillText.Text = "quota ?";
+                if (_quotaPill != null)
+                {
+                    _quotaPill.Background = ThemePalette.MakeAlpha(Colors.White, 22);
+                    _quotaPill.BorderBrush = ThemePalette.MakeAlpha(Colors.White, 34);
+                    _quotaPillText.Foreground = Brushes.White;
+                }
                 return;
             }
             int g5 = -1, gw = -1;
+            int minAny = 100;
             for (int i = 0; i < usage.Count; i++)
             {
                 QuotaEntry q = usage[i];
+                if (q.PercentRemaining < minAny) minAny = q.PercentRemaining;
                 if (q.Group.IndexOf("Gemini", StringComparison.OrdinalIgnoreCase) >= 0)
                 {
                     if (q.Window.IndexOf("Five", StringComparison.OrdinalIgnoreCase) >= 0) g5 = q.PercentRemaining;
@@ -427,6 +716,31 @@ namespace AgyDeck
             if (g5 >= 0 && gw >= 0) _quotaPillText.Text = string.Format("5h {0}% \u00B7 wk {1}%", g5, gw);
             else if (g5 >= 0) _quotaPillText.Text = string.Format("5h {0}%", g5);
             else _quotaPillText.Text = usage[0].PercentRemaining + "% left";
+
+            int relevantMin = (g5 >= 0 || gw >= 0)
+                ? Math.Min(g5 >= 0 ? g5 : 100, gw >= 0 ? gw : 100)
+                : minAny;
+            if (_quotaPill != null)
+            {
+                if (relevantMin <= 10)
+                {
+                    _quotaPill.Background = ThemePalette.MakeAlpha(_palette.ErrColor, 72);
+                    _quotaPill.BorderBrush = ThemePalette.MakeAlpha(_palette.ErrColor, 175);
+                    _quotaPillText.Foreground = ThemePalette.Make(ThemePalette.Parse("#FFDAD6"));
+                }
+                else if (relevantMin <= 25)
+                {
+                    _quotaPill.Background = ThemePalette.MakeAlpha(_palette.WarnColor, 68);
+                    _quotaPill.BorderBrush = ThemePalette.MakeAlpha(_palette.WarnColor, 170);
+                    _quotaPillText.Foreground = ThemePalette.Make(ThemePalette.Parse("#FFF0C2"));
+                }
+                else
+                {
+                    _quotaPill.Background = ThemePalette.MakeAlpha(Colors.White, 22);
+                    _quotaPill.BorderBrush = ThemePalette.MakeAlpha(Colors.White, 34);
+                    _quotaPillText.Foreground = Brushes.White;
+                }
+            }
 
             if (_activeTab == "quota" && _quotaPanel != null) RebuildQuotaContent();
         }
@@ -440,21 +754,38 @@ namespace AgyDeck
                 string currentId = GeminiApiClient.NormalizeModel(_app.Settings.DefaultModel);
                 _modelCombo.Items.Clear();
                 List<ModelInfo> allowed = GeminiApiClient.GetAllowedModels();
-                ModelInfo selectItem = null;
+                ComboBoxItem selectItem = null;
                 for (int i = 0; i < allowed.Count; i++)
                 {
-                    _modelCombo.Items.Add(allowed[i]);
-                    if (string.Equals(allowed[i].Id, currentId, StringComparison.OrdinalIgnoreCase))
-                        selectItem = allowed[i];
+                    ModelInfo m = allowed[i];
+                    ComboBoxItem ci = new ComboBoxItem
+                    {
+                        Content = CompactModelLabel(m.Id, m.Label),
+                        Tag = m.Id,
+                        ToolTip = m.Label
+                    };
+                    _modelCombo.Items.Add(ci);
+                    if (string.Equals(m.Id, currentId, StringComparison.OrdinalIgnoreCase))
+                        selectItem = ci;
                 }
                 if (selectItem == null && _modelCombo.Items.Count > 0)
-                    selectItem = _modelCombo.Items[0] as ModelInfo;
+                    selectItem = _modelCombo.Items[0] as ComboBoxItem;
                 _modelCombo.SelectedItem = selectItem;
+                if (selectItem != null) _modelCombo.ToolTip = selectItem.ToolTip;
             }
             finally
             {
                 _updatingModelCombo = false;
             }
+        }
+
+        private static string CompactModelLabel(string id, string fallback)
+        {
+            if (string.Equals(id, GeminiApiClient.AgyModelId, StringComparison.OrdinalIgnoreCase)) return "Helium Low";
+            if (string.Equals(id, GeminiApiClient.AgyMediumModelId, StringComparison.OrdinalIgnoreCase)) return "Helium Med";
+            if (string.Equals(id, GeminiApiClient.AgyXHighModelId, StringComparison.OrdinalIgnoreCase)) return "Helium XHigh";
+            if (string.Equals(id, GeminiApiClient.ApiModelId, StringComparison.OrdinalIgnoreCase)) return "Helium \u00B7 API";
+            return string.IsNullOrEmpty(fallback) ? ShortModelName(id) : fallback;
         }
 
         private void UpdateTabStyles()
@@ -468,12 +799,26 @@ namespace AgyDeck
                     else if (_app.Tasks[i].Unread) unread++;
                 }
             }
-            if (_tabLabels.ContainsKey("tasks"))
+            if (_tasksBadge != null && _tasksBadgeText != null)
             {
-                string extra = "";
-                if (running > 0) extra = " (" + running + ")";
-                else if (unread > 0) extra = " \u2022" + unread;
-                _tabLabels["tasks"].Text = "Tasks" + extra;
+                if (running > 0)
+                {
+                    _tasksBadge.Visibility = Visibility.Visible;
+                    _tasksBadge.Background = ThemePalette.MakeAlpha(_palette.RunningColor, (byte)(_palette.IsDark ? 55 : 28));
+                    _tasksBadgeText.Foreground = _palette.Running;
+                    _tasksBadgeText.Text = running.ToString();
+                }
+                else if (unread > 0)
+                {
+                    _tasksBadge.Visibility = Visibility.Visible;
+                    _tasksBadge.Background = ThemePalette.MakeAlpha(_palette.AccentColor, (byte)(_palette.IsDark ? 55 : 26));
+                    _tasksBadgeText.Foreground = _palette.Accent;
+                    _tasksBadgeText.Text = unread.ToString();
+                }
+                else
+                {
+                    _tasksBadge.Visibility = Visibility.Collapsed;
+                }
             }
 
             foreach (var kv in _tabButtons)
@@ -486,6 +831,7 @@ namespace AgyDeck
 
         public void SwitchTab(string key)
         {
+            CloseSlashPopup();
             _activeTab = key;
             UpdateTabStyles();
             if (key == "threads")
@@ -524,7 +870,14 @@ namespace AgyDeck
             if (files != null && files.Length > 0) AddDraftFiles(files);
             Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(delegate
             {
-                if (_promptBox != null) _promptBox.Focus();
+                if (!IsVisible || _promptBox == null) return;
+                IntPtr hwnd = new WindowInteropHelper(this).Handle;
+                NativeWin.ForceForeground(hwnd);
+                Activate();
+                FocusManager.SetFocusedElement(this, _promptBox);
+                _promptBox.Focus();
+                Keyboard.Focus(_promptBox);
+                _promptBox.CaretIndex = _promptBox.Text.Length;
             }));
         }
 
@@ -540,10 +893,10 @@ namespace AgyDeck
 
         public void PositionNear(Rect comp, Rect wa)
         {
-            double targetW = _app.Settings.DrawerWide ? 516 : 392;
-            double targetH = 588;
-            double maxW = Math.Max(300, wa.Width - 12);
-            double maxH = Math.Max(340, wa.Height - 12);
+            double targetW = _app.Settings.DrawerWidth > 0 ? _app.Settings.DrawerWidth : (_app.Settings.DrawerWide ? 580 : 408);
+            double targetH = _app.Settings.DrawerHeight > 0 ? _app.Settings.DrawerHeight : (_app.Settings.DrawerWide ? 740 : 604);
+            double maxW = Math.Max(360, wa.Width - 12);
+            double maxH = Math.Max(420, wa.Height - 12);
             double w = Math.Min(targetW, maxW);
             double h = Math.Min(targetH, maxH);
             if (Math.Abs(Width - w) > 0.5) Width = w;
@@ -574,54 +927,69 @@ namespace AgyDeck
         {
             DockPanel root = new DockPanel();
 
-            // Composer card pinned at top
-            Border composer = new Border
+            // Unified modern composer card (single clean surface, highlights border on focus)
+            _composerCard = new Border
             {
-                Margin = new Thickness(10, 10, 10, 6),
-                Padding = new Thickness(10),
-                CornerRadius = new CornerRadius(10),
-                Background = _palette.Surface,
+                Margin = new Thickness(12, 12, 12, 0),
+                CornerRadius = new CornerRadius(12),
+                Background = _palette.InputBg,
                 BorderBrush = _palette.BorderSoft,
                 BorderThickness = new Thickness(1)
             };
-            DockPanel.SetDock(composer, Dock.Top);
+            DockPanel.SetDock(_composerCard, Dock.Top);
 
             StackPanel cp = new StackPanel();
 
-            // Prompt input with placeholder overlay
-            Grid inputGrid = new Grid();
-            TextBlock placeholder = new TextBlock
-            {
-                Text = "Assign a task to Antigravity\u2026  (Enter to send, Shift+Enter newline)",
-                FontFamily = Themes.UiFont(),
-                FontSize = 11.8,
-                Foreground = _palette.Muted,
-                Margin = new Thickness(10, 8, 10, 0),
-                IsHitTestVisible = false,
-                TextWrapping = TextWrapping.Wrap
-            };
+            // Borderless prompt input with built-in pixel-aligned Tag placeholder
             _promptBox = new TextBox
             {
                 AcceptsReturn = true,
                 TextWrapping = TextWrapping.Wrap,
-                MinHeight = 52,
-                MaxHeight = 116,
+                VerticalContentAlignment = VerticalAlignment.Top,
+                MinHeight = 56,
+                MaxHeight = 132,
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                Background = _palette.InputBg,
+                Background = Brushes.Transparent,
                 Foreground = _palette.Ink,
                 CaretBrush = _palette.Accent,
-                BorderBrush = _palette.BorderSoft,
-                BorderThickness = new Thickness(1),
+                BorderBrush = Brushes.Transparent,
+                BorderThickness = new Thickness(0),
                 FontFamily = Themes.UiFont(),
-                FontSize = 12.2,
-                Padding = new Thickness(8, 6, 8, 6)
+                FontSize = 12.6,
+                Padding = new Thickness(11, 11, 11, 8),
+                Tag = "Ask Antigravity anything\u2026"
             };
-            _promptBox.TextChanged += delegate
+            _promptBox.GotKeyboardFocus += delegate
             {
-                placeholder.Visibility = string.IsNullOrEmpty(_promptBox.Text) ? Visibility.Visible : Visibility.Collapsed;
+                if (_composerCard != null) _composerCard.BorderBrush = _palette.Accent;
+            };
+            _promptBox.LostKeyboardFocus += delegate
+            {
+                if (_composerCard != null) _composerCard.BorderBrush = _palette.BorderSoft;
             };
             _promptBox.PreviewKeyDown += delegate(object s, KeyEventArgs e)
             {
+                if (_slashPopup != null && _slashPopup.IsOpen)
+                {
+                    if (e.Key == Key.Down)
+                    {
+                        MoveSlashSelection(1);
+                        e.Handled = true;
+                        return;
+                    }
+                    if (e.Key == Key.Up)
+                    {
+                        MoveSlashSelection(-1);
+                        e.Handled = true;
+                        return;
+                    }
+                    if (e.Key == Key.Tab || (e.Key == Key.Enter && (Keyboard.Modifiers & ModifierKeys.Shift) == 0))
+                    {
+                        ApplySelectedSlashCommand();
+                        e.Handled = true;
+                        return;
+                    }
+                }
                 if (e.Key == Key.Enter && (Keyboard.Modifiers & ModifierKeys.Shift) == 0)
                 {
                     e.Handled = true;
@@ -632,35 +1000,49 @@ namespace AgyDeck
                     TryPasteClipboardImage();
                 }
             };
-            inputGrid.Children.Add(_promptBox);
-            inputGrid.Children.Add(placeholder);
-            cp.Children.Add(inputGrid);
+            _promptBox.TextChanged += delegate
+            {
+                if (!_suppressSlashUpdate) UpdateSlashSuggestions();
+            };
+            cp.Children.Add(_promptBox);
+            BuildSlashPopup();
 
-            // Draft attachment chips
-            _attachChips = new WrapPanel { Margin = new Thickness(0, 5, 0, 0) };
+            // Draft attachment chips (only takes space when attachments exist)
+            _attachChips = new WrapPanel { Margin = new Thickness(10, 0, 10, 4) };
             RebuildAttachmentChips();
             cp.Children.Add(_attachChips);
 
-            // Controls row (clean Grid so buttons never clip at narrow width)
-            Grid ctl = new Grid { Margin = new Thickness(0, 7, 0, 0) };
+            // Subtle hairline divider between input and integrated toolbar
+            cp.Children.Add(new Border
+            {
+                Height = 1,
+                Background = ThemePalette.MakeAlpha(_palette.BorderSoftColor, 150),
+                Margin = new Thickness(10, 0, 10, 0)
+            });
+
+            // Integrated toolbar row
+            Grid ctl = new Grid { Margin = new Thickness(8, 7, 8, 7) };
+            ctl.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(108) });
+            ctl.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(5) });
+            ctl.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(70) });
             ctl.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            ctl.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(5) });
-            ctl.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(76) });
-            ctl.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(5) });
             ctl.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            ctl.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(4) });
+            ctl.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2) });
             ctl.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            ctl.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(6) });
+            ctl.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2) });
+            ctl.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            ctl.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(5) });
             ctl.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
             _modelCombo = new ComboBox { Height = 28, FontSize = 11 };
             _modelCombo.SelectionChanged += delegate
             {
                 if (_updatingModelCombo) return;
-                ModelInfo mi = _modelCombo.SelectedItem as ModelInfo;
-                if (mi != null)
+                ComboBoxItem ci = _modelCombo.SelectedItem as ComboBoxItem;
+                if (ci != null && ci.Tag != null)
                 {
-                    _app.Settings.DefaultModel = mi.Id;
+                    _app.Settings.DefaultModel = ci.Tag.ToString();
+                    _modelCombo.ToolTip = ci.ToolTip;
                     _app.SaveSettings();
                 }
             };
@@ -692,61 +1074,176 @@ namespace AgyDeck
             Grid.SetColumn(_modeCombo, 2);
             ctl.Children.Add(_modeCombo);
 
+            string capTip = string.IsNullOrEmpty(_app.Settings.QuickCaptureHotkey) || _app.Settings.QuickCaptureHotkey == "Off"
+                ? "Capture screen region (Right-click to paste clipboard)"
+                : ("Capture screen region (" + _app.Settings.QuickCaptureHotkey + " · Right-click to paste clipboard)");
+            Border snipBtn = MakeChipSvgButton(
+                "M 2,5 L 2,2 L 5,2 M 11,2 L 14,2 L 14,5 M 14,11 L 14,14 L 11,14 M 5,14 L 2,14 L 2,11 M 5.5,8 A 2.5,2.5 0 1 0 10.5,8 A 2.5,2.5 0 1 0 5.5,8",
+                capTip, delegate { _app.StartScreenSnip(); }, true);
+            snipBtn.MouseRightButtonUp += delegate(object s, MouseButtonEventArgs e)
+            {
+                GrabClipboardIntoComposer();
+                e.Handled = true;
+            };
+            AttachPressScale(snipBtn);
+            Grid.SetColumn(snipBtn, 4);
+            ctl.Children.Add(snipBtn);
+
             Border attachBtn = MakeChipSvgButton(
                 "M 11,5 L 11,12.5 A 3,3 0 0 1 5,12.5 L 5,4 A 2,2 0 0 1 9,4 L 9,11.5 A 1,1 0 0 1 7,11.5 L 7,5.5",
-                "Attach file or image", delegate { BrowseAttachFiles(); });
-            Grid.SetColumn(attachBtn, 4);
+                "Attach file or image (Ctrl+V to paste)", delegate { BrowseAttachFiles(); }, true);
+            AttachPressScale(attachBtn);
+            Grid.SetColumn(attachBtn, 6);
             ctl.Children.Add(attachBtn);
 
             Border dirBtn = MakeChipSvgButton(
                 "M 2,5 A 1.5,1.5 0 0 1 3.5,3.5 L 7,3.5 L 8.5,5.5 L 13,5.5 A 1.5,1.5 0 0 1 14.5,7 L 14.5,12.5 A 1.5,1.5 0 0 1 13,14 L 3.5,14 A 1.5,1.5 0 0 1 2,12.5 Z",
-                "Working directory", delegate { PickWorkDir(); });
-            Grid.SetColumn(dirBtn, 6);
+                "Working directory (click for recent folders)", null, true);
+            dirBtn.MouseLeftButtonUp += delegate(object s, MouseButtonEventArgs e)
+            {
+                OpenRecentDirsMenu(dirBtn);
+                e.Handled = true;
+            };
+            AttachPressScale(dirBtn);
+            Grid.SetColumn(dirBtn, 8);
             ctl.Children.Add(dirBtn);
 
-            Border sendBtn = MakePrimaryButton("Assign \u2192", delegate { SubmitDraftTask(); });
-            sendBtn.Padding = new Thickness(11, 5, 11, 5);
-            Grid.SetColumn(sendBtn, 8);
+            Border sendBtn = MakePrimaryButton("Send \u21B5", delegate { SubmitDraftTask(); });
+            sendBtn.Height = 28;
+            sendBtn.CornerRadius = new CornerRadius(8);
+            sendBtn.Padding = new Thickness(11, 0, 11, 0);
+            sendBtn.ToolTip = "Send task (Enter). Shift+Enter for newline.";
+            AttachPressScale(sendBtn);
+            Grid.SetColumn(sendBtn, 10);
             ctl.Children.Add(sendBtn);
 
             cp.Children.Add(ctl);
+            _composerCard.Child = cp;
+            root.Children.Add(_composerCard);
 
-            // Subtle folder indicator + quick templates
-            DockPanel metaRow = new DockPanel { Margin = new Thickness(0, 6, 0, 0) };
-            StackPanel chips = new StackPanel { Orientation = Orientation.Horizontal };
-            DockPanel.SetDock(chips, Dock.Right);
-            AddQuickTemplate(chips, "/plan", "/plan ");
-            AddQuickTemplate(chips, "/goal", "/goal ");
-            AddQuickTemplate(chips, "Research", "Research and summarize: ");
-            AddQuickTemplate(chips, "Debug", "Inspect this folder and diagnose: ");
-            metaRow.Children.Add(chips);
+            // Clean utility strip beneath composer: recent folder switcher + custom quick-prompt snippets
+            DockPanel metaRow = new DockPanel { Margin = new Thickness(13, 7, 13, 9) };
+            DockPanel.SetDock(metaRow, Dock.Top);
 
-            TextBlock dirHint = new TextBlock
+            StackPanel dirWrap = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Cursor = Cursors.Hand, ToolTip = _draftWorkDir + " (click to switch)" };
+            DockPanel.SetDock(dirWrap, Dock.Left);
+            dirWrap.Children.Add(new System.Windows.Shapes.Path
+            {
+                Data = Geometry.Parse("M 1,3 A 1,1 0 0 1 2,2 L 4.5,2 L 5.6,3.4 L 9,3.4 A 1,1 0 0 1 10,4.4 L 10,8.2 A 1,1 0 0 1 9,9.2 L 2,9.2 A 1,1 0 0 1 1,8.2 Z"),
+                Stroke = _palette.Muted,
+                StrokeThickness = 1.1,
+                Width = 10,
+                Height = 9,
+                Stretch = Stretch.Uniform,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 4, 0)
+            });
+            dirWrap.Children.Add(new TextBlock
             {
                 Text = ShortFolderName(_draftWorkDir),
                 FontFamily = Themes.MonoFont(),
-                FontSize = 9.5,
+                FontSize = 9.8,
                 Foreground = _palette.Muted,
                 VerticalAlignment = VerticalAlignment.Center,
                 TextTrimming = TextTrimming.CharacterEllipsis,
-                ToolTip = _draftWorkDir,
-                Cursor = Cursors.Hand
+                MaxWidth = 110
+            });
+            dirWrap.Children.Add(new TextBlock
+            {
+                Text = " \u25BE",
+                FontSize = 8.5,
+                Foreground = _palette.Muted,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            dirWrap.MouseLeftButtonUp += delegate(object s, MouseButtonEventArgs e)
+            {
+                OpenRecentDirsMenu(dirWrap);
+                e.Handled = true;
             };
-            dirHint.MouseLeftButtonUp += delegate { PickWorkDir(); };
-            metaRow.Children.Add(dirHint);
-            cp.Children.Add(metaRow);
+            metaRow.Children.Add(dirWrap);
 
-            composer.Child = cp;
-            root.Children.Add(composer);
+            WrapPanel chips = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) };
+            List<QuickSnippet> snippets = _app.Settings.QuickSnippets ?? AppSettings.DefaultQuickSnippets();
+            for (int si = 0; si < snippets.Count; si++)
+            {
+                QuickSnippet qs = snippets[si];
+                AddQuickTemplate(chips, qs.Label, qs.Prompt);
+            }
+            metaRow.Children.Add(chips);
+            root.Children.Add(metaRow);
 
-            // Filter bar
-            DockPanel filterRow = new DockPanel { Margin = new Thickness(12, 0, 12, 6) };
+            // Subtle hairline separating composer section from task feed
+            Border feedRule = new Border
+            {
+                Height = 1,
+                Background = ThemePalette.MakeAlpha(_palette.BorderSoftColor, 130),
+                Margin = new Thickness(12, 0, 12, 8)
+            };
+            DockPanel.SetDock(feedRule, Dock.Top);
+            root.Children.Add(feedRule);
+
+            // Compact live search box above filter pills
+            Grid searchWrap = new Grid { Margin = new Thickness(12, 0, 12, 7) };
+            DockPanel.SetDock(searchWrap, Dock.Top);
+            _taskSearchBox = new TextBox
+            {
+                Height = 27,
+                FontSize = 11.1,
+                Padding = new Thickness(9, 4, 24, 4),
+                Background = _palette.InputBg,
+                Foreground = _palette.Ink,
+                CaretBrush = _palette.Accent,
+                BorderBrush = _palette.BorderSoft,
+                BorderThickness = new Thickness(1),
+                VerticalContentAlignment = VerticalAlignment.Center,
+                Text = _taskSearchQuery,
+                Tag = "Search tasks\u2026"
+            };
+            _taskSearchClear = new TextBlock
+            {
+                Text = "\u00D7",
+                FontSize = 13.5,
+                FontWeight = FontWeights.Medium,
+                Foreground = _palette.Muted,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 8, 1),
+                Cursor = Cursors.Hand,
+                Visibility = string.IsNullOrEmpty(_taskSearchQuery) ? Visibility.Collapsed : Visibility.Visible,
+                ToolTip = "Clear search"
+            };
+            _taskSearchClear.MouseEnter += delegate { _taskSearchClear.Foreground = _palette.Ink; };
+            _taskSearchClear.MouseLeave += delegate { _taskSearchClear.Foreground = _palette.Muted; };
+            _taskSearchClear.MouseLeftButtonUp += delegate
+            {
+                _taskSearchBox.Text = "";
+                _taskSearchQuery = "";
+                _taskSearchBox.Focus();
+                RefreshTasksUI();
+            };
+            _taskSearchBox.TextChanged += delegate
+            {
+                _taskSearchQuery = _taskSearchBox.Text ?? "";
+                _taskSearchClear.Visibility = string.IsNullOrEmpty(_taskSearchQuery) ? Visibility.Collapsed : Visibility.Visible;
+                if (_searchTimer != null)
+                {
+                    _searchTimer.Stop();
+                    _searchTimer.Start();
+                }
+            };
+            searchWrap.Children.Add(_taskSearchBox);
+            searchWrap.Children.Add(_taskSearchClear);
+            root.Children.Add(searchWrap);
+
+            // Clean segmented filter bar
+            DockPanel filterRow = new DockPanel { Margin = new Thickness(12, 0, 12, 8) };
             DockPanel.SetDock(filterRow, Dock.Top);
 
             TextBlock clearBtn = new TextBlock
             {
                 Text = "Clear done",
-                FontSize = 10.5,
+                FontSize = 10.6,
+                FontWeight = FontWeights.Medium,
                 Foreground = _palette.Muted,
                 Cursor = Cursors.Hand,
                 VerticalAlignment = VerticalAlignment.Center
@@ -766,12 +1263,11 @@ namespace AgyDeck
             filterRow.Children.Add(pills);
             root.Children.Add(filterRow);
 
-            // Scrollable task list (120/144+ Hz smooth scrolling + smart auto-scroll)
+            // Scrollable task list (overlay scrollbar keeps EVERY card identically aligned!)
             ScrollViewer sv = new ScrollViewer
             {
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-                Padding = new Thickness(10, 0, 10, 10)
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
             };
             sv.PreviewMouseWheel += delegate(object s, MouseWheelEventArgs e)
             {
@@ -796,7 +1292,7 @@ namespace AgyDeck
             };
             SmoothScroll.Attach(sv);
             _taskScrollViewer = sv;
-            _taskListPanel = new StackPanel();
+            _taskListPanel = new StackPanel { Margin = new Thickness(12, 0, 12, 14) };
             sv.Content = _taskListPanel;
             root.Children.Add(sv);
 
@@ -804,47 +1300,80 @@ namespace AgyDeck
             return root;
         }
 
-        private void AddQuickTemplate(StackPanel parent, string label, string prefix)
+        private void AddQuickTemplate(Panel parent, string label, string prefix)
         {
             TextBlock t = new TextBlock
             {
                 Text = label,
+                FontFamily = Themes.UiFont(),
                 FontSize = 9.8,
-                Foreground = _palette.Muted,
-                Margin = new Thickness(6, 0, 0, 0),
-                Cursor = Cursors.Hand
+                FontWeight = FontWeights.Medium,
+                Foreground = _palette.Muted
             };
-            t.MouseEnter += delegate { t.Foreground = _palette.Accent; };
-            t.MouseLeave += delegate { t.Foreground = _palette.Muted; };
-            t.MouseLeftButtonUp += delegate
+            Border pill = new Border
+            {
+                CornerRadius = new CornerRadius(6),
+                Background = ThemePalette.MakeAlpha(_palette.SurfaceAltColor, (byte)(_palette.IsDark ? 120 : 145)),
+                Padding = new Thickness(6.5, 2, 6.5, 2),
+                Margin = new Thickness(4, 1, 0, 1),
+                Cursor = Cursors.Hand,
+                Child = t,
+                ToolTip = prefix
+            };
+            pill.MouseEnter += delegate
+            {
+                pill.Background = ThemePalette.MakeAlpha(_palette.AccentColor, (byte)(_palette.IsDark ? 48 : 26));
+                t.Foreground = _palette.Accent;
+            };
+            pill.MouseLeave += delegate
+            {
+                pill.Background = ThemePalette.MakeAlpha(_palette.SurfaceAltColor, (byte)(_palette.IsDark ? 120 : 145));
+                t.Foreground = _palette.Muted;
+            };
+            pill.MouseLeftButtonUp += delegate
             {
                 if (_promptBox != null)
                 {
+                    _suppressSlashUpdate = true;
                     _promptBox.Text = prefix;
                     _promptBox.CaretIndex = _promptBox.Text.Length;
+                    _suppressSlashUpdate = false;
+                    CloseSlashPopup();
                     _promptBox.Focus();
                 }
             };
-            parent.Children.Add(t);
+            AttachPressScale(pill);
+            parent.Children.Add(pill);
         }
 
         private void AddFilterPill(StackPanel parent, string key, string label)
         {
             Border b = new Border
             {
-                CornerRadius = new CornerRadius(10),
-                Padding = new Thickness(8, 2.5, 8, 2.5),
-                Margin = new Thickness(0, 0, 4, 0),
+                CornerRadius = new CornerRadius(7),
+                Padding = new Thickness(9, 3, 9, 3),
+                Margin = new Thickness(0, 0, 3, 0),
                 Cursor = Cursors.Hand,
-                BorderThickness = new Thickness(1)
+                Background = Brushes.Transparent
             };
-            TextBlock tb = new TextBlock { Text = label, FontSize = 10.6, FontWeight = FontWeights.Medium };
+            TextBlock tb = new TextBlock { Text = label, FontSize = 10.8, FontWeight = FontWeights.SemiBold };
             b.Child = tb;
+            b.MouseEnter += delegate
+            {
+                if (_taskFilter != key)
+                    b.Background = ThemePalette.MakeAlpha(_palette.SurfaceAltColor, 170);
+            };
+            b.MouseLeave += delegate
+            {
+                if (_taskFilter != key)
+                    b.Background = Brushes.Transparent;
+            };
             b.MouseLeftButtonUp += delegate
             {
                 _taskFilter = key;
                 RefreshTasksUI();
             };
+            AttachPressScale(b);
             _filterPills[key] = b;
             parent.Children.Add(b);
         }
@@ -858,7 +1387,6 @@ namespace AgyDeck
             {
                 bool active = kv.Key == _taskFilter;
                 kv.Value.Background = active ? _palette.Ink : Brushes.Transparent;
-                kv.Value.BorderBrush = active ? _palette.Ink : _palette.BorderSoft;
                 TextBlock tb = kv.Value.Child as TextBlock;
                 if (tb != null) tb.Foreground = active ? _palette.Surface : _palette.Muted;
             }
@@ -869,6 +1397,8 @@ namespace AgyDeck
             _renderedApprovalKeys.Clear();
             _renderedTurnCounts.Clear();
             _dirtyStreamTaskIds.Clear();
+            StopRunningPulseDots();
+            _pulsingDots.Clear();
             if (_streamFlushTimer != null) _streamFlushTimer.Stop();
 
             // Keep live MarkdownStreamRenderer ONLY for the currently expanded task so memory stays minimal
@@ -891,14 +1421,24 @@ namespace AgyDeck
 
             _taskListPanel.Children.Clear();
 
+            string q = (_taskSearchQuery ?? "").Trim().ToLowerInvariant();
             List<TaskItem> items;
             lock (_app.Tasks)
             {
                 items = _app.Tasks.Where(delegate(TaskItem t)
                 {
-                    if (_taskFilter == "active") return t.IsActive();
-                    if (_taskFilter == "unread") return t.Unread;
-                    if (_taskFilter == "done") return t.Status == "done" || t.Status == "failed" || t.Status == "cancelled";
+                    if (_taskFilter == "active" && !t.IsActive()) return false;
+                    if (_taskFilter == "unread" && !t.Unread) return false;
+                    if (_taskFilter == "done" && t.Status != "done" && t.Status != "failed" && t.Status != "cancelled") return false;
+                    if (q.Length > 0)
+                    {
+                        bool hit =
+                            (t.Title ?? "").ToLowerInvariant().Contains(q) ||
+                            (t.Prompt ?? "").ToLowerInvariant().Contains(q) ||
+                            (t.ResponseText ?? "").ToLowerInvariant().Contains(q) ||
+                            (t.WorkDir ?? "").ToLowerInvariant().Contains(q);
+                        if (!hit) return false;
+                    }
                     return true;
                 }).OrderByDescending(delegate(TaskItem t)
                 {
@@ -923,7 +1463,7 @@ namespace AgyDeck
                 StackPanel ep = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center };
                 ep.Children.Add(new TextBlock
                 {
-                    Text = "Nothing here yet",
+                    Text = q.Length > 0 ? "No matching tasks" : "Nothing here yet",
                     FontFamily = Themes.DisplayFont(),
                     FontSize = 14,
                     FontWeight = FontWeights.SemiBold,
@@ -932,7 +1472,9 @@ namespace AgyDeck
                 });
                 ep.Children.Add(new TextBlock
                 {
-                    Text = "Assign a task above and collapse back to your desktop.\nYour companion will whisper when it makes progress or finishes.",
+                    Text = q.Length > 0
+                        ? "Try a different keyword or clear the search box."
+                        : "Assign a task above and collapse back to your desktop.\nYour companion will whisper when it makes progress or finishes.",
                     FontSize = 11.2,
                     Foreground = _palette.Muted,
                     TextWrapping = TextWrapping.Wrap,
@@ -941,6 +1483,7 @@ namespace AgyDeck
                 });
                 empty.Child = ep;
                 _taskListPanel.Children.Add(empty);
+                _lastExpandedCardId = _expandedTaskId;
                 return;
             }
 
@@ -951,6 +1494,8 @@ namespace AgyDeck
                 _renderedTurnCounts[items[i].Id] = items[i].Turns != null ? items[i].Turns.Count : 0;
                 _taskListPanel.Children.Add(BuildTaskCard(items[i]));
             }
+            _lastExpandedCardId = _expandedTaskId;
+            if (IsVisible) StartRunningPulseDots();
             if (_tickTimer != null)
             {
                 if (IsVisible && _liveTimerLabels.Count > 0) _tickTimer.Start();
@@ -974,14 +1519,35 @@ namespace AgyDeck
                 Margin = new Thickness(0, 0, 0, 7),
                 CornerRadius = new CornerRadius(10),
                 Background = _palette.Surface,
-                BorderBrush = task.Unread ? tone : (expanded ? _palette.Border : _palette.BorderSoft),
-                BorderThickness = new Thickness(task.Unread || expanded ? 1.4 : 1)
+                BorderBrush = expanded ? _palette.Border : _palette.BorderSoft,
+                BorderThickness = new Thickness(1),
+                HorizontalAlignment = HorizontalAlignment.Stretch
             };
 
+            Grid cardGrid = new Grid();
             StackPanel sp = new StackPanel();
+            cardGrid.Children.Add(sp);
+            bool showAccentStripe = task.Unread || task.IsActive() || task.Status == "failed";
+            if (showAccentStripe)
+            {
+                cardGrid.Children.Add(new Border
+                {
+                    Width = 3,
+                    CornerRadius = new CornerRadius(1.5),
+                    Background = tone,
+                    HorizontalAlignment = HorizontalAlignment.Left,
+                    Margin = new Thickness(0, 9, 0, 9),
+                    IsHitTestVisible = false
+                });
+            }
 
             // Clickable header
-            Border hdr = new Border { Padding = new Thickness(10, 8, 10, 7), Cursor = Cursors.Hand, Background = Brushes.Transparent };
+            Border hdr = new Border
+            {
+                Padding = new Thickness(showAccentStripe ? 13 : 11, 9, 11, 9),
+                Cursor = Cursors.Hand,
+                Background = Brushes.Transparent
+            };
             StackPanel hStack = new StackPanel();
 
             DockPanel topRow = new DockPanel();
@@ -991,7 +1557,7 @@ namespace AgyDeck
                     ? JsonUtil.FormatElapsedShort(DateTime.UtcNow - task.StartedUtcDate())
                     : (task.DurationMs > 0 ? JsonUtil.FormatDuration(task.DurationMs) : task.CreatedLocal().ToString("HH:mm")),
                 FontFamily = Themes.MonoFont(),
-                FontSize = 10,
+                FontSize = 9.8,
                 Foreground = _palette.Muted,
                 VerticalAlignment = VerticalAlignment.Center
             };
@@ -1000,26 +1566,42 @@ namespace AgyDeck
             topRow.Children.Add(timeLbl);
 
             StackPanel statusGroup = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            statusGroup.Children.Add(new Ellipse { Width = 7.5, Height = 7.5, Fill = tone, Margin = new Thickness(0, 0, 5, 0) });
+            Ellipse statusDot = new Ellipse { Width = 6.5, Height = 6.5, Fill = tone, Margin = new Thickness(0, 0, 5, 0) };
+            if (task.Status == "running") _pulsingDots.Add(statusDot);
+            statusGroup.Children.Add(statusDot);
             statusGroup.Children.Add(new TextBlock
             {
                 Text = statusLabel,
                 FontFamily = Themes.MonoFont(),
-                FontSize = 9.5,
+                FontSize = 9.2,
                 FontWeight = FontWeights.Bold,
                 Foreground = tone,
-                Margin = new Thickness(0, 0, 6, 0)
+                Margin = new Thickness(0, 0, 6, 0),
+                VerticalAlignment = VerticalAlignment.Center
             });
+            if (task.Pinned)
+            {
+                statusGroup.Children.Add(new TextBlock
+                {
+                    Text = "\uD83D\uDCCC",
+                    FontSize = 8.4,
+                    Foreground = _palette.Accent,
+                    Margin = new Thickness(0, 0, 5, 0),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    ToolTip = "Pinned"
+                });
+            }
             if (task.Unread)
             {
                 Border uDot = new Border
                 {
-                    CornerRadius = new CornerRadius(5),
-                    Background = tone,
-                    Padding = new Thickness(5, 0, 5, 0),
-                    Margin = new Thickness(0, 0, 6, 0)
+                    CornerRadius = new CornerRadius(4),
+                    Background = ThemePalette.MakeAlpha(tone.Color, (byte)(_palette.IsDark ? 55 : 26)),
+                    Padding = new Thickness(4.5, 0.5, 4.5, 0.5),
+                    Margin = new Thickness(0, 0, 6, 0),
+                    VerticalAlignment = VerticalAlignment.Center
                 };
-                uDot.Child = new TextBlock { Text = "NEW", FontSize = 8.2, FontWeight = FontWeights.Bold, Foreground = ThemePalette.ContrastOn(tone.Color) };
+                uDot.Child = new TextBlock { Text = "NEW", FontFamily = Themes.MonoFont(), FontSize = 8.0, FontWeight = FontWeights.Bold, Foreground = tone };
                 statusGroup.Children.Add(uDot);
             }
             if (!string.IsNullOrEmpty(task.Model))
@@ -1028,7 +1610,7 @@ namespace AgyDeck
                 {
                     Text = ShortModelName(task.Model),
                     FontFamily = Themes.MonoFont(),
-                    FontSize = 9.2,
+                    FontSize = 9.1,
                     Foreground = _palette.Muted,
                     VerticalAlignment = VerticalAlignment.Center
                 });
@@ -1036,17 +1618,61 @@ namespace AgyDeck
             topRow.Children.Add(statusGroup);
             hStack.Children.Add(topRow);
 
-            TextBlock titleTb = new TextBlock
+            string displayTitle = string.IsNullOrEmpty(task.Title) ? JsonUtil.MakeTitle(task.Prompt) : task.Title;
+            if (_renamingTaskId == task.Id)
             {
-                Text = string.IsNullOrEmpty(task.Title) ? JsonUtil.MakeTitle(task.Prompt) : task.Title,
-                FontFamily = Themes.UiFont(),
-                FontSize = 12.2,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = _palette.Ink,
-                TextWrapping = TextWrapping.Wrap,
-                Margin = new Thickness(0, 3, 0, 0)
-            };
-            hStack.Children.Add(titleTb);
+                TextBox renameBox = new TextBox
+                {
+                    Text = displayTitle,
+                    FontFamily = Themes.UiFont(),
+                    FontSize = 12.0,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = _palette.Ink,
+                    Background = _palette.InputBg,
+                    BorderBrush = _palette.Accent,
+                    BorderThickness = new Thickness(1),
+                    Padding = new Thickness(6, 3, 6, 3),
+                    Margin = new Thickness(0, 3.5, 0, 0)
+                };
+                string renameId = task.Id;
+                bool renameDone = false;
+                Action commitRename = delegate
+                {
+                    if (renameDone) return;
+                    renameDone = true;
+                    string nt = renameBox.Text.Trim();
+                    _renamingTaskId = "";
+                    if (nt.Length > 0 && nt != displayTitle) _app.RenameTask(renameId, nt);
+                    else RefreshTasksUI();
+                };
+                renameBox.PreviewKeyDown += delegate(object s, KeyEventArgs e)
+                {
+                    if (e.Key == Key.Enter) { e.Handled = true; commitRename(); }
+                    else if (e.Key == Key.Escape) { e.Handled = true; renameDone = true; _renamingTaskId = ""; RefreshTasksUI(); }
+                };
+                renameBox.LostKeyboardFocus += delegate { commitRename(); };
+                renameBox.MouseLeftButtonUp += delegate(object s, MouseButtonEventArgs e) { e.Handled = true; };
+                hStack.Children.Add(renameBox);
+                Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(delegate
+                {
+                    renameBox.Focus();
+                    renameBox.SelectAll();
+                }));
+            }
+            else
+            {
+                TextBlock titleTb = new TextBlock
+                {
+                    Text = displayTitle,
+                    FontFamily = Themes.UiFont(),
+                    FontSize = 12.4,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = _palette.Ink,
+                    TextWrapping = TextWrapping.Wrap,
+                    Margin = new Thickness(0, 3.5, 0, 0)
+                };
+                hStack.Children.Add(titleTb);
+            }
 
             // Live activity or compact snippet
             string subText = "";
@@ -1059,10 +1685,10 @@ namespace AgyDeck
                 TextBlock subTb = new TextBlock
                 {
                     Text = subText,
-                    FontSize = 11,
+                    FontSize = 11.2,
                     Foreground = task.Status == "failed" ? _palette.Err : (task.IsActive() ? _palette.Running : _palette.Muted),
                     TextWrapping = TextWrapping.Wrap,
-                    Margin = new Thickness(0, 3, 0, 0),
+                    Margin = new Thickness(0, 2.5, 0, 0),
                     MaxHeight = 36,
                     TextTrimming = TextTrimming.CharacterEllipsis
                 };
@@ -1074,6 +1700,7 @@ namespace AgyDeck
             string capturedId = task.Id;
             hdr.MouseLeftButtonUp += delegate
             {
+                if (_renamingTaskId == capturedId) return;
                 if (_expandedTaskId == capturedId) _expandedTaskId = "";
                 else
                 {
@@ -1088,17 +1715,19 @@ namespace AgyDeck
             // Expanded detail view
             if (expanded)
             {
+                TranslateTransform bodySlide = new TranslateTransform(0, 0);
                 Border body = new Border
                 {
                     BorderBrush = _palette.BorderSoft,
                     BorderThickness = new Thickness(0, 1, 0, 0),
                     Padding = new Thickness(10, 8, 10, 9),
                     Background = ThemePalette.MakeAlpha(_palette.BgColor, 120),
-                    CornerRadius = new CornerRadius(0, 0, 9, 9)
+                    CornerRadius = new CornerRadius(0, 0, 9, 9),
+                    RenderTransform = bodySlide
                 };
                 StackPanel bp = new StackPanel();
 
-                // Full multi-turn output or live streaming incremental Markdown
+                // Mini-chat conversation view (right-aligned user bubbles + clean left-aligned replies)
                 int turnCount = task.Turns != null ? task.Turns.Count : 0;
                 if (turnCount > 1)
                 {
@@ -1116,21 +1745,7 @@ namespace AgyDeck
                         TaskTurn turn = task.Turns[t];
                         if (turn.Role == "user")
                         {
-                            Border ub = new Border
-                            {
-                                Background = _palette.SurfaceAlt,
-                                CornerRadius = new CornerRadius(7),
-                                Padding = new Thickness(8, 5, 8, 5),
-                                Margin = new Thickness(0, t == 0 ? 0 : 8, 0, 5)
-                            };
-                            ub.Child = new TextBlock
-                            {
-                                Text = turn.Text,
-                                FontSize = 11.4,
-                                Foreground = _palette.Ink,
-                                TextWrapping = TextWrapping.Wrap
-                            };
-                            bp.Children.Add(ub);
+                            bp.Children.Add(BuildUserChatBubble(turn.Text, turn.Attachments, t == 0 ? 0 : 8));
                         }
                         else if (t == lastAssistantIdx)
                         {
@@ -1140,7 +1755,9 @@ namespace AgyDeck
                         }
                         else
                         {
-                            bp.Children.Add(BuildMarkdownViewer(turn.Text));
+                            FlowDocumentScrollViewer prev = BuildMarkdownViewer(turn.Text);
+                            prev.Margin = new Thickness(0, 1, 0, 4);
+                            bp.Children.Add(prev);
                         }
                     }
                     if (task.IsActive())
@@ -1155,24 +1772,9 @@ namespace AgyDeck
                 else
                 {
                     string promptTrim = (task.Prompt ?? "").Trim();
-                    string shownTitle = string.IsNullOrEmpty(task.Title) ? JsonUtil.MakeTitle(task.Prompt) : task.Title;
-                    if (!string.IsNullOrEmpty(promptTrim) && (promptTrim.IndexOf('\n') >= 0 || !string.Equals(promptTrim, shownTitle, StringComparison.Ordinal)))
+                    if (!string.IsNullOrEmpty(promptTrim) || (task.Attachments != null && task.Attachments.Count > 0))
                     {
-                        Border ub = new Border
-                        {
-                            Background = _palette.SurfaceAlt,
-                            CornerRadius = new CornerRadius(7),
-                            Padding = new Thickness(8, 5, 8, 5),
-                            Margin = new Thickness(0, 0, 0, 5)
-                        };
-                        ub.Child = new TextBlock
-                        {
-                            Text = promptTrim,
-                            FontSize = 11.4,
-                            Foreground = _palette.Ink,
-                            TextWrapping = TextWrapping.Wrap
-                        };
-                        bp.Children.Add(ub);
+                        bp.Children.Add(BuildUserChatBubble(promptTrim, task.Attachments, 0));
                     }
 
                     if (task.IsActive())
@@ -1196,39 +1798,55 @@ namespace AgyDeck
                     bp.Children.Add(BuildApprovalCard(task, task.PendingApproval));
                 }
 
-                // Recent step trail (scrollable, shows up to all 40 recorded steps)
-                if (task.Steps != null && task.Steps.Count > 0)
+                // Compact collapsible activity summary (filters noisy internal ACP plumbing unless failed)
+                List<string> displaySteps = FilterDisplaySteps(task);
+                if (displaySteps.Count > 0)
                 {
+                    bool logOpen = _expandedLogTaskIds.Contains(task.Id);
                     Border stepsBox = new Border
                     {
                         Margin = new Thickness(0, 6, 0, 4),
-                        Padding = new Thickness(7, 5, 7, 5),
+                        Padding = new Thickness(7, 4, 7, 4),
                         CornerRadius = new CornerRadius(6),
                         Background = _palette.Surface,
                         BorderBrush = _palette.BorderSoft,
                         BorderThickness = new Thickness(1)
                     };
                     StackPanel outerSteps = new StackPanel();
-                    outerSteps.Children.Add(new TextBlock
+                    DockPanel toggleRow = new DockPanel { Cursor = Cursors.Hand, Background = Brushes.Transparent };
+                    TextBlock chev = new TextBlock
                     {
-                        Text = "ACTIVITY LOG (" + task.Steps.Count + ")",
-                        FontFamily = Themes.MonoFont(),
-                        FontSize = 8.6,
-                        FontWeight = FontWeights.Bold,
+                        Text = logOpen ? "\u25BE" : "\u25B8",
+                        FontSize = 10,
                         Foreground = _palette.Muted,
-                        Margin = new Thickness(0, 0, 0, 2)
+                        VerticalAlignment = VerticalAlignment.Center
+                    };
+                    DockPanel.SetDock(chev, Dock.Right);
+                    toggleRow.Children.Add(chev);
+                    toggleRow.Children.Add(new TextBlock
+                    {
+                        Text = string.Format("Activity \u00B7 {0} step{1}", displaySteps.Count, displaySteps.Count == 1 ? "" : "s"),
+                        FontFamily = Themes.MonoFont(),
+                        FontSize = 9.0,
+                        Foreground = _palette.Muted,
+                        VerticalAlignment = VerticalAlignment.Center
                     });
+
+                    TranslateTransform logSlide = new TranslateTransform(0, 0);
                     ScrollViewer stepSv = new ScrollViewer
                     {
-                        MaxHeight = 132,
+                        MaxHeight = 128,
                         VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                        HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+                        HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                        Margin = new Thickness(0, 4, 0, 0),
+                        Visibility = logOpen ? Visibility.Visible : Visibility.Collapsed,
+                        RenderTransform = logSlide
                     };
                     SmoothScroll.Attach(stepSv);
                     StackPanel ss = new StackPanel();
-                    for (int k = 0; k < task.Steps.Count; k++)
+                    for (int k = 0; k < displaySteps.Count; k++)
                     {
-                        string stText = task.Steps[k] ?? "";
+                        string stText = displaySteps[k] ?? "";
                         SolidColorBrush stBrush = _palette.InkSoft;
                         if (stText.StartsWith("Tool failed", StringComparison.OrdinalIgnoreCase) ||
                             stText.StartsWith("Blocked", StringComparison.OrdinalIgnoreCase) ||
@@ -1244,12 +1862,26 @@ namespace AgyDeck
                         {
                             Text = "\u2022 " + stText,
                             FontFamily = Themes.MonoFont(),
-                            FontSize = 9.6,
+                            FontSize = 9.5,
                             Foreground = stBrush,
                             TextWrapping = TextWrapping.Wrap
                         });
                     }
                     stepSv.Content = ss;
+
+                    string logTaskId = task.Id;
+                    toggleRow.MouseLeftButtonUp += delegate(object s, MouseButtonEventArgs e)
+                    {
+                        bool nowOpen = !_expandedLogTaskIds.Contains(logTaskId);
+                        if (nowOpen) _expandedLogTaskIds.Add(logTaskId);
+                        else _expandedLogTaskIds.Remove(logTaskId);
+                        chev.Text = nowOpen ? "\u25BE" : "\u25B8";
+                        stepSv.Visibility = nowOpen ? Visibility.Visible : Visibility.Collapsed;
+                        if (nowOpen) FadeReveal(stepSv, logSlide, -4.0, 140);
+                        e.Handled = true;
+                    };
+
+                    outerSteps.Children.Add(toggleRow);
                     outerSteps.Children.Add(stepSv);
                     stepsBox.Child = outerSteps;
                     bp.Children.Add(stepsBox);
@@ -1261,19 +1893,23 @@ namespace AgyDeck
                     {
                         Margin = new Thickness(0, 5, 0, 4),
                         Padding = new Thickness(8, 6, 8, 6),
-                        CornerRadius = new CornerRadius(6),
+                        CornerRadius = new CornerRadius(8),
                         Background = ThemePalette.MakeAlpha(_palette.ErrColor, 26),
                         BorderBrush = _palette.Err,
                         BorderThickness = new Thickness(1)
                     };
                     DockPanel errDock = new DockPanel();
                     string errText = task.ErrorMessage;
-                    Border errCopy = null;
-                    errCopy = MakeCopyAction("Copy", _palette.Err, delegate { return errText; });
-                    errCopy.VerticalAlignment = VerticalAlignment.Top;
-                    errCopy.Margin = new Thickness(6, 0, 0, 0);
-                    DockPanel.SetDock(errCopy, Dock.Right);
-                    errDock.Children.Add(errCopy);
+                    TaskItem capErrTask = task;
+                    StackPanel errActions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(6, 0, 0, 0) };
+                    DockPanel.SetDock(errActions, Dock.Right);
+                    errActions.Children.Add(MakeTinyAction("Try API", _palette.Warn, delegate
+                    {
+                        TaskItem retry = _app.RetryTaskWithApiBackup(capErrTask);
+                        if (retry != null) { _expandedTaskId = retry.Id; RefreshTasksUI(); }
+                    }));
+                    errActions.Children.Add(MakeCopyAction("Copy", _palette.Err, delegate { return errText; }));
+                    errDock.Children.Add(errActions);
                     errDock.Children.Add(new TextBlock
                     {
                         Text = errText,
@@ -1286,8 +1922,8 @@ namespace AgyDeck
                     bp.Children.Add(errBox);
                 }
 
-                // Follow-up input box when thread can continue (with attach + Ctrl+V image paste!)
-                if (!task.IsActive() && !string.IsNullOrEmpty(task.ConversationId))
+                // Mini-chat follow-up input bar (shown on every finished session so you can keep asking!)
+                if (!task.IsActive())
                 {
                     List<TaskAttachment> fuAtts;
                     if (!_followUpAttachments.TryGetValue(task.Id, out fuAtts))
@@ -1295,11 +1931,25 @@ namespace AgyDeck
                         fuAtts = new List<TaskAttachment>();
                         _followUpAttachments[task.Id] = fuAtts;
                     }
-                    StackPanel fuStack = new StackPanel { Margin = new Thickness(0, 7, 0, 4) };
-                    WrapPanel fuChips = new WrapPanel { Margin = new Thickness(0, 0, 0, 3) };
-                    Action rebuildFuChips = delegate
+                    string selectedFuModel;
+                    if (!_followUpModels.TryGetValue(task.Id, out selectedFuModel) || string.IsNullOrEmpty(selectedFuModel))
+                        selectedFuModel = GeminiApiClient.NormalizeModel(string.IsNullOrEmpty(task.Model) ? _app.Settings.DefaultModel : task.Model);
+
+                    Border fuCard = new Border
+                    {
+                        Margin = new Thickness(0, 8, 0, 3),
+                        CornerRadius = new CornerRadius(12),
+                        Background = _palette.InputBg,
+                        BorderBrush = _palette.BorderSoft,
+                        BorderThickness = new Thickness(1)
+                    };
+                    StackPanel fuStack = new StackPanel();
+                    WrapPanel fuChips = new WrapPanel { Margin = new Thickness(8, 3, 8, 0) };
+                    Action rebuildFuChips = null;
+                    rebuildFuChips = delegate
                     {
                         fuChips.Children.Clear();
+                        fuChips.Visibility = fuAtts.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
                         for (int ai = 0; ai < fuAtts.Count; ai++)
                         {
                             TaskAttachment fa = fuAtts[ai];
@@ -1316,64 +1966,119 @@ namespace AgyDeck
                             cr.Children.Add(new TextBlock { Text = JsonUtil.Truncate(fa.Name, 20), FontSize = 9.5, Foreground = _palette.InkSoft });
                             TextBlock rx = new TextBlock { Text = " \u00D7", FontSize = 10, FontWeight = FontWeights.Bold, Foreground = _palette.Muted, Cursor = Cursors.Hand };
                             TaskAttachment capFa = fa;
-                            rx.MouseLeftButtonUp += delegate { fuAtts.Remove(capFa); RefreshTasksUI(); };
+                            rx.MouseLeftButtonUp += delegate { fuAtts.Remove(capFa); rebuildFuChips(); };
                             cr.Children.Add(rx);
                             chip.Child = cr;
                             fuChips.Children.Add(chip);
                         }
                     };
                     rebuildFuChips();
-                    fuStack.Children.Add(fuChips);
 
-                    DockPanel fu = new DockPanel();
                     TextBox fuBox = new TextBox
                     {
                         AcceptsReturn = true,
                         FontSize = 11.4,
-                        Padding = new Thickness(7, 5, 7, 5),
-                        Background = _palette.InputBg,
+                        Padding = new Thickness(10, 7, 10, 5),
+                        Background = Brushes.Transparent,
                         Foreground = _palette.Ink,
                         CaretBrush = _palette.Accent,
-                        BorderBrush = _palette.BorderSoft,
-                        BorderThickness = new Thickness(1),
+                        BorderBrush = Brushes.Transparent,
+                        BorderThickness = new Thickness(0),
                         TextWrapping = TextWrapping.Wrap,
                         VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                        MaxHeight = 76,
-                        ToolTip = "Send a follow-up (Enter sends, Shift+Enter newline, Ctrl+V pastes images)"
+                        MaxHeight = 82,
+                        Tag = "Ask a follow-up\u2026",
+                        ToolTip = "Continue this chat (Enter sends, Shift+Enter newline, Ctrl+V pastes images)"
                     };
+                    fuBox.GotKeyboardFocus += delegate { fuCard.BorderBrush = _palette.Accent; };
+                    fuBox.LostKeyboardFocus += delegate { fuCard.BorderBrush = _palette.BorderSoft; };
+
+                    ComboBox fuModelCombo = new ComboBox { Width = 102, Height = 22, FontSize = 10.0, ToolTip = "Model for next message" };
+                    List<ModelInfo> allowedFu = GeminiApiClient.GetAllowedModels();
+                    for (int mi = 0; mi < allowedFu.Count; mi++)
+                    {
+                        ComboBoxItem mci = new ComboBoxItem
+                        {
+                            Content = CompactModelLabel(allowedFu[mi].Id, allowedFu[mi].Label),
+                            Tag = allowedFu[mi].Id,
+                            ToolTip = allowedFu[mi].Label
+                        };
+                        fuModelCombo.Items.Add(mci);
+                        if (string.Equals(allowedFu[mi].Id, selectedFuModel, StringComparison.OrdinalIgnoreCase))
+                            fuModelCombo.SelectedItem = mci;
+                    }
+                    if (fuModelCombo.SelectedItem == null && fuModelCombo.Items.Count > 0) fuModelCombo.SelectedIndex = 0;
+                    string fuTaskId = task.Id;
+                    fuModelCombo.SelectionChanged += delegate
+                    {
+                        ComboBoxItem sel = fuModelCombo.SelectedItem as ComboBoxItem;
+                        if (sel != null && sel.Tag != null) _followUpModels[fuTaskId] = sel.Tag.ToString();
+                    };
+                    SmoothScroll.AttachComboBox(fuModelCombo);
+
                     Action sendFu = delegate
                     {
                         string msg = fuBox.Text.Trim();
                         if (msg.Length > 0 || fuAtts.Count > 0)
                         {
                             List<TaskAttachment> copy = new List<TaskAttachment>(fuAtts);
+                            string mod = null;
+                            ComboBoxItem sel = fuModelCombo.SelectedItem as ComboBoxItem;
+                            if (sel != null && sel.Tag != null) mod = sel.Tag.ToString();
                             fuAtts.Clear();
                             fuBox.Text = "";
                             _autoFollowStream = true;
-                            _app.SendFollowUp(task, msg, copy);
+                            _app.SendFollowUp(task, msg, copy, mod);
                         }
                     };
-                    Border fuSend = MakeSecondaryButton("Reply", sendFu);
-                    fuSend.Margin = new Thickness(4, 0, 0, 0);
-                    DockPanel.SetDock(fuSend, Dock.Right);
+
+                    Border fuSend = new Border
+                    {
+                        Width = 24,
+                        Height = 24,
+                        CornerRadius = new CornerRadius(12),
+                        Background = _palette.Accent,
+                        Cursor = Cursors.Hand,
+                        Margin = new Thickness(4, 0, 0, 0),
+                        ToolTip = "Send (Enter)",
+                        Child = new TextBlock
+                        {
+                            Text = "\u2191",
+                            FontSize = 13,
+                            FontWeight = FontWeights.Bold,
+                            Foreground = _palette.AccentText,
+                            HorizontalAlignment = HorizontalAlignment.Center,
+                            VerticalAlignment = VerticalAlignment.Center,
+                            Margin = new Thickness(0, -1, 0, 0)
+                        }
+                    };
+                    fuSend.MouseEnter += delegate { fuSend.Opacity = 0.86; };
+                    fuSend.MouseLeave += delegate { fuSend.Opacity = 1.0; };
+                    fuSend.MouseLeftButtonUp += delegate(object s, MouseButtonEventArgs e) { sendFu(); e.Handled = true; };
+                    AttachPressScale(fuSend);
 
                     Border fuAttach = MakeChipSvgButton(
                         "M 11,5 L 11,12.5 A 3,3 0 0 1 5,12.5 L 5,4 A 2,2 0 0 1 9,4 L 9,11.5 A 1,1 0 0 1 7,11.5 L 7,5.5",
-                        "Attach file or image to reply", delegate
+                        "Attach file or image", delegate
                         {
-                            Microsoft.Win32.OpenFileDialog dlg = new Microsoft.Win32.OpenFileDialog
+                            SuppressBlurHide(true);
+                            try
                             {
-                                Multiselect = true,
-                                Title = "Attach files to follow-up"
-                            };
-                            if (dlg.ShowDialog() == true)
-                            {
-                                AddFilesToList(fuAtts, dlg.FileNames);
-                                rebuildFuChips();
+                                Microsoft.Win32.OpenFileDialog dlg = new Microsoft.Win32.OpenFileDialog
+                                {
+                                    Multiselect = true,
+                                    Title = "Attach files to chat"
+                                };
+                                if (dlg.ShowDialog() == true)
+                                {
+                                    AddFilesToList(fuAtts, dlg.FileNames);
+                                    rebuildFuChips();
+                                }
                             }
-                        });
-                    fuAttach.Margin = new Thickness(4, 0, 0, 0);
-                    DockPanel.SetDock(fuAttach, Dock.Right);
+                            finally { SuppressBlurHide(false); }
+                        }, true);
+                    fuAttach.Width = 24;
+                    fuAttach.Height = 24;
 
                     fuBox.PreviewKeyDown += delegate(object s, KeyEventArgs e)
                     {
@@ -1392,64 +2097,136 @@ namespace AgyDeck
                             }
                         }
                     };
-                    fu.Children.Add(fuSend);
-                    fu.Children.Add(fuAttach);
-                    fu.Children.Add(fuBox);
-                    fuStack.Children.Add(fu);
-                    bp.Children.Add(fuStack);
+
+                    DockPanel fuBar = new DockPanel { Margin = new Thickness(6, 2, 6, 6) };
+                    StackPanel fuRight = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                    DockPanel.SetDock(fuRight, Dock.Right);
+                    fuRight.Children.Add(fuAttach);
+                    fuRight.Children.Add(fuSend);
+                    fuBar.Children.Add(fuRight);
+                    fuBar.Children.Add(fuModelCombo);
+
+                    fuStack.Children.Add(fuBox);
+                    fuStack.Children.Add(fuChips);
+                    fuStack.Children.Add(fuBar);
+                    fuCard.Child = fuStack;
+                    bp.Children.Add(fuCard);
                 }
 
-                // Action footer bar
-                DockPanel actions = new DockPanel { Margin = new Thickness(0, 5, 0, 0) };
-                string tokStr = JsonUtil.FormatTokens(task.TotalTokens);
-                string ttftPart = (task.TtftMs > 0 && !task.IsActive()) ? ("1st " + JsonUtil.FormatDuration(task.TtftMs) + "  \u00B7  ") : "";
-                TextBlock meta = new TextBlock
-                {
-                    Text = ttftPart +
-                           (string.IsNullOrEmpty(tokStr) ? "" : tokStr + "  \u00B7  ") +
-                           (string.IsNullOrEmpty(task.WorkDir) ? "" : ShortFolderName(task.WorkDir)),
-                    FontFamily = Themes.MonoFont(),
-                    FontSize = 9.2,
-                    Foreground = _palette.Muted,
-                    VerticalAlignment = VerticalAlignment.Center
-                };
-                DockPanel.SetDock(meta, Dock.Right);
-                actions.Children.Add(meta);
-
-                WrapPanel btnRow = new WrapPanel();
+                // Minimal quiet footer: subtle stats on left, just Copy + overflow menu on right (Stop while running)
+                DockPanel footer = new DockPanel { Margin = new Thickness(2, 4, 0, 0) };
+                StackPanel rightControls = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                DockPanel.SetDock(rightControls, Dock.Right);
                 if (task.IsActive())
                 {
-                    btnRow.Children.Add(MakeTinyAction("Stop", _palette.Err, delegate { _app.CancelTask(task.Id); }));
+                    rightControls.Children.Add(MakeTinyAction("Stop", _palette.Err, delegate { _app.CancelTask(task.Id); }));
                 }
                 else
                 {
+                    TaskItem capTask = task;
                     if (!string.IsNullOrEmpty(task.DisplayResponse()))
                     {
-                        TaskItem capTask = task;
-                        btnRow.Children.Add(MakeCopyAction("Copy", _palette.Accent, delegate { return capTask.DisplayResponse(); }));
+                        Border copyBtn = MakeCopyAction("Copy", _palette.Muted, delegate { return capTask.DisplayResponse(); });
+                        copyBtn.Background = Brushes.Transparent;
+                        copyBtn.Padding = new Thickness(5, 1.5, 5, 1.5);
+                        copyBtn.Margin = new Thickness(0);
+                        rightControls.Children.Add(copyBtn);
                     }
-                    if (!string.IsNullOrEmpty(task.ConversationId))
+                    Border moreBtn = MakeTinyAction("\u22EF", _palette.Muted, null);
+                    moreBtn.Background = Brushes.Transparent;
+                    moreBtn.Padding = new Thickness(6, 1.5, 4, 1.5);
+                    moreBtn.Margin = new Thickness(1, 0, 0, 0);
+                    moreBtn.ToolTip = "More";
+                    moreBtn.MouseLeftButtonUp += delegate(object s, MouseButtonEventArgs e)
                     {
-                        btnRow.Children.Add(MakeTinyAction("Open CLI", _palette.InkSoft, delegate { _app.OpenInTerminal(task.ConversationId, task.WorkDir); }));
-                    }
-                    btnRow.Children.Add(MakeTinyAction("Retry", _palette.InkSoft, delegate { _app.RetryTask(task); }));
-                    btnRow.Children.Add(MakeTinyAction(task.Pinned ? "Unpin" : "Pin", _palette.InkSoft, delegate
-                    {
-                        task.Pinned = !task.Pinned;
-                        _app.SaveTasks();
-                        RefreshTasksUI();
-                    }));
-                    btnRow.Children.Add(MakeTinyAction("Delete", _palette.Err, delegate { _app.DeleteTask(task.Id); }));
+                        OpenTaskMoreMenu(moreBtn, capTask);
+                        e.Handled = true;
+                    };
+                    rightControls.Children.Add(moreBtn);
                 }
-                actions.Children.Add(btnRow);
-                bp.Children.Add(actions);
+                footer.Children.Add(rightControls);
+
+                string tokStr = JsonUtil.FormatTokens(task.TotalTokens);
+                string ttftPart = (task.TtftMs > 0 && !task.IsActive()) ? ("1st " + JsonUtil.FormatDuration(task.TtftMs) + " \u00B7 ") : "";
+                string folderPart = string.IsNullOrEmpty(task.WorkDir) ? "" : ShortFolderName(task.WorkDir);
+                string metaLine = ttftPart + (string.IsNullOrEmpty(tokStr) ? "" : tokStr + " \u00B7 ") + folderPart;
+                metaLine = metaLine.TrimEnd(' ', '\u00B7');
+                footer.Children.Add(new TextBlock
+                {
+                    Text = metaLine,
+                    FontFamily = Themes.MonoFont(),
+                    FontSize = 9.0,
+                    Foreground = _palette.Muted,
+                    Opacity = 0.85,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    TextTrimming = TextTrimming.CharacterEllipsis
+                });
+                bp.Children.Add(footer);
 
                 body.Child = bp;
                 sp.Children.Add(body);
+                if (_lastExpandedCardId != task.Id)
+                    FadeReveal(body, bodySlide, -5.0, 165);
             }
 
-            card.Child = sp;
+            card.Child = cardGrid;
             return card;
+        }
+
+        private Border BuildUserChatBubble(string text, List<TaskAttachment> attachments, double topMargin)
+        {
+            StackPanel stack = new StackPanel();
+            if (!string.IsNullOrEmpty(text))
+            {
+                stack.Children.Add(new TextBlock
+                {
+                    Text = text,
+                    FontFamily = Themes.UiFont(),
+                    FontSize = 11.4,
+                    Foreground = _palette.Ink,
+                    TextWrapping = TextWrapping.Wrap
+                });
+            }
+            if (attachments != null && attachments.Count > 0)
+            {
+                WrapPanel aw = new WrapPanel { Margin = new Thickness(0, string.IsNullOrEmpty(text) ? 0 : 4, 0, 0) };
+                for (int i = 0; i < attachments.Count; i++)
+                {
+                    TaskAttachment a = attachments[i];
+                    if (a == null || string.IsNullOrEmpty(a.Name)) continue;
+                    aw.Children.Add(new Border
+                    {
+                        CornerRadius = new CornerRadius(5),
+                        Background = ThemePalette.MakeAlpha(_palette.SurfaceColor, (byte)(_palette.IsDark ? 160 : 200)),
+                        Padding = new Thickness(5, 1, 5, 1),
+                        Margin = new Thickness(0, 0, 4, 2),
+                        Child = new TextBlock
+                        {
+                            Text = JsonUtil.Truncate(a.Name, 22),
+                            FontFamily = Themes.MonoFont(),
+                            FontSize = 8.9,
+                            Foreground = _palette.InkSoft
+                        }
+                    });
+                }
+                stack.Children.Add(aw);
+            }
+
+            return new Border
+            {
+                Background = _palette.IsDark
+                    ? ThemePalette.MakeAlpha(_palette.AccentColor, 48)
+                    : _palette.SurfaceAlt,
+                BorderBrush = _palette.IsDark
+                    ? ThemePalette.MakeAlpha(_palette.AccentColor, 90)
+                    : ThemePalette.MakeAlpha(_palette.BorderSoftColor, 150),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(12, 12, 3, 12),
+                Padding = new Thickness(10, 6, 10, 6),
+                Margin = new Thickness(34, topMargin, 0, 6),
+                HorizontalAlignment = HorizontalAlignment.Right,
+                Child = stack
+            };
         }
 
         private FlowDocumentScrollViewer BuildMarkdownViewer(string md)
@@ -1634,20 +2411,24 @@ namespace AgyDeck
             WrapPanel btns = new WrapPanel { Margin = new Thickness(0, 4, 0, 0) };
             string reqKey = perm.RequestKey;
             PermissionOption firstAllow = null;
+            PermissionOption allowOnceOpt = null;
             for (int i = 0; i < perm.Options.Count; i++)
             {
                 PermissionOption opt = perm.Options[i];
-                bool isAllow = (opt.Kind ?? "").StartsWith("allow", StringComparison.OrdinalIgnoreCase);
+                string kind = (opt.Kind ?? "").ToLowerInvariant();
+                bool isAllow = kind.StartsWith("allow", StringComparison.Ordinal);
                 if (isAllow && firstAllow == null) firstAllow = opt;
+                if (kind == "allow_once" && allowOnceOpt == null) allowOnceOpt = opt;
                 PermissionOption capOpt = opt;
                 btns.Children.Add(MakeTinyAction(opt.Name, isAllow ? _palette.Ok : _palette.Err, delegate
                 {
                     _app.ResolvePermission(task, reqKey, capOpt.OptionId, false);
                 }));
             }
-            if (firstAllow != null)
+            PermissionOption scopedAllow = allowOnceOpt ?? firstAllow;
+            if (scopedAllow != null)
             {
-                PermissionOption capAllow = firstAllow;
+                PermissionOption capAllow = scopedAllow;
                 btns.Children.Add(MakeTinyAction("Allow all in task", _palette.Accent, delegate
                 {
                     _app.ResolvePermission(task, reqKey, capAllow.OptionId, true);
@@ -1738,9 +2519,12 @@ namespace AgyDeck
                 _promptBox.Focus();
                 return;
             }
-            string model = "";
-            ModelInfo mi = _modelCombo != null ? _modelCombo.SelectedItem as ModelInfo : null;
-            if (mi != null) model = mi.Id;
+            string model = _app.Settings.DefaultModel;
+            if (_modelCombo != null)
+            {
+                ComboBoxItem mci = _modelCombo.SelectedItem as ComboBoxItem;
+                if (mci != null && mci.Tag != null) model = mci.Tag.ToString();
+            }
 
             string mode = _app.Settings.DefaultMode;
             if (_modeCombo != null)
@@ -1752,7 +2536,10 @@ namespace AgyDeck
             List<TaskAttachment> atts = new List<TaskAttachment>(_draftAttachments);
             string dir = string.IsNullOrEmpty(_draftWorkDir) ? _app.Settings.DefaultWorkDir : _draftWorkDir;
 
+            CloseSlashPopup();
+            _suppressSlashUpdate = true;
             _promptBox.Text = "";
+            _suppressSlashUpdate = false;
             _draftAttachments.Clear();
             RebuildAttachmentChips();
 
@@ -1769,13 +2556,471 @@ namespace AgyDeck
 
         private void BrowseAttachFiles()
         {
-            Microsoft.Win32.OpenFileDialog dlg = new Microsoft.Win32.OpenFileDialog
+            SuppressBlurHide(true);
+            try
             {
-                Multiselect = true,
-                Title = "Attach files to task"
+                Microsoft.Win32.OpenFileDialog dlg = new Microsoft.Win32.OpenFileDialog
+                {
+                    Multiselect = true,
+                    Title = "Attach files to task"
+                };
+                if (dlg.ShowDialog() == true)
+                    AddDraftFiles(dlg.FileNames);
+            }
+            finally { SuppressBlurHide(false); }
+        }
+
+        public void GrabClipboardIntoComposer()
+        {
+            if (_activeTab != "tasks") SwitchTab("tasks");
+            string[] filesOrImg = GrabClipboardFilesOrImage();
+            if (filesOrImg != null && filesOrImg.Length > 0)
+            {
+                AddDraftFiles(filesOrImg);
+            }
+            else if (_promptBox != null)
+            {
+                try
+                {
+                    if (Clipboard.ContainsText())
+                    {
+                        string clip = Clipboard.GetText().Trim();
+                        if (!string.IsNullOrEmpty(clip))
+                        {
+                            _suppressSlashUpdate = true;
+                            _promptBox.Text = string.IsNullOrWhiteSpace(_promptBox.Text)
+                                ? clip
+                                : (_promptBox.Text.TrimEnd() + "\n\n" + clip);
+                            _promptBox.CaretIndex = _promptBox.Text.Length;
+                            _suppressSlashUpdate = false;
+                        }
+                    }
+                }
+                catch { }
+            }
+            FocusComposerWithFiles(null);
+        }
+
+        private static List<string> FilterDisplaySteps(TaskItem task)
+        {
+            List<string> res = new List<string>();
+            if (task == null || task.Steps == null || task.Steps.Count == 0) return res;
+            bool keepAll = (task.Status == "failed");
+            for (int i = 0; i < task.Steps.Count; i++)
+            {
+                string s = (task.Steps[i] ?? "").Trim();
+                if (s.Length == 0) continue;
+                if (!keepAll)
+                {
+                    if (s.Equals("Fast warm ACP session ready", StringComparison.OrdinalIgnoreCase) ||
+                        s.Equals("Resumed warm ACP session", StringComparison.OrdinalIgnoreCase) ||
+                        s.StartsWith("Session initialized", StringComparison.OrdinalIgnoreCase) ||
+                        s.StartsWith("Finished in ", StringComparison.OrdinalIgnoreCase) ||
+                        s.StartsWith("Finished via Gemini API", StringComparison.OrdinalIgnoreCase) ||
+                        s.StartsWith("Using Gemini API Backup", StringComparison.OrdinalIgnoreCase) ||
+                        s.StartsWith("Falling back to CLI print mode", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                }
+                res.Add(s);
+            }
+            return res;
+        }
+
+        private static string BuildFullThreadMarkdown(TaskItem task)
+        {
+            if (task == null) return "";
+            System.Text.StringBuilder sb = new System.Text.StringBuilder();
+            string title = string.IsNullOrEmpty(task.Title) ? JsonUtil.MakeTitle(task.Prompt) : task.Title;
+            sb.AppendLine("# " + title);
+            sb.AppendLine();
+            if (task.Turns != null && task.Turns.Count > 1)
+            {
+                for (int i = 0; i < task.Turns.Count; i++)
+                {
+                    TaskTurn turn = task.Turns[i];
+                    sb.AppendLine(turn.Role == "user" ? "## User" : "## Assistant");
+                    sb.AppendLine();
+                    sb.AppendLine(turn.Text ?? "");
+                    sb.AppendLine();
+                }
+            }
+            else
+            {
+                if (!string.IsNullOrEmpty(task.Prompt))
+                {
+                    sb.AppendLine("## User");
+                    sb.AppendLine();
+                    sb.AppendLine(task.Prompt);
+                    sb.AppendLine();
+                }
+                if (!string.IsNullOrEmpty(task.DisplayResponse()))
+                {
+                    sb.AppendLine("## Assistant");
+                    sb.AppendLine();
+                    sb.AppendLine(task.DisplayResponse());
+                    sb.AppendLine();
+                }
+            }
+            return sb.ToString().TrimEnd() + Environment.NewLine;
+        }
+
+        private void SaveTaskAsMarkdown(TaskItem task)
+        {
+            if (task == null) return;
+            SuppressBlurHide(true);
+            try
+            {
+                string rawTitle = string.IsNullOrEmpty(task.Title) ? "agydeck-task" : task.Title;
+                char[] invalid = System.IO.Path.GetInvalidFileNameChars();
+                System.Text.StringBuilder safe = new System.Text.StringBuilder();
+                for (int i = 0; i < rawTitle.Length && safe.Length < 48; i++)
+                {
+                    char ch = rawTitle[i];
+                    safe.Append(Array.IndexOf(invalid, ch) >= 0 ? '_' : ch);
+                }
+                string fileName = safe.ToString().Trim().Trim('.') + ".md";
+                if (fileName == ".md") fileName = "agydeck-task.md";
+
+                Microsoft.Win32.SaveFileDialog dlg = new Microsoft.Win32.SaveFileDialog
+                {
+                    Title = "Export task as Markdown",
+                    Filter = "Markdown (*.md)|*.md|Text (*.txt)|*.txt",
+                    FileName = fileName,
+                    DefaultExt = ".md"
+                };
+                if (dlg.ShowDialog() == true)
+                {
+                    File.WriteAllText(dlg.FileName, BuildFullThreadMarkdown(task), new System.Text.UTF8Encoding(false));
+                }
+            }
+            catch (Exception ex)
+            {
+                Storage.Log("SaveTaskAsMarkdown error: " + ex.Message);
+            }
+            finally { SuppressBlurHide(false); }
+        }
+
+        private void OpenTaskMoreMenu(FrameworkElement target, TaskItem task)
+        {
+            ContextMenu menu = new ContextMenu();
+            menu.PlacementTarget = target;
+            menu.Placement = PlacementMode.Top;
+            menu.Opened += delegate { _activePopupOpen = true; };
+            menu.Closed += delegate { _activePopupOpen = false; };
+
+            MenuItem copyAll = new MenuItem { Header = "Copy full chat (Markdown)" };
+            copyAll.Click += delegate
+            {
+                try { Clipboard.SetText(BuildFullThreadMarkdown(task)); } catch { }
             };
-            if (dlg.ShowDialog() == true)
-                AddDraftFiles(dlg.FileNames);
+            menu.Items.Add(copyAll);
+
+            if (!string.IsNullOrEmpty(task.DisplayResponse()) || (task.Turns != null && task.Turns.Count > 0))
+            {
+                MenuItem saveMd = new MenuItem { Header = "Save as Markdown\u2026" };
+                saveMd.Click += delegate { SaveTaskAsMarkdown(task); };
+                menu.Items.Add(saveMd);
+            }
+
+            MenuItem rename = new MenuItem { Header = "Rename" };
+            rename.Click += delegate
+            {
+                _renamingTaskId = task.Id;
+                RefreshTasksUI();
+            };
+            menu.Items.Add(rename);
+
+            if (!string.IsNullOrEmpty(task.ConversationId))
+            {
+                MenuItem cli = new MenuItem { Header = "Open in CLI terminal" };
+                cli.Click += delegate { _app.OpenInTerminal(task.ConversationId, task.WorkDir); };
+                menu.Items.Add(cli);
+            }
+
+            menu.Items.Add(new Separator());
+
+            MenuItem pin = new MenuItem { Header = task.Pinned ? "Unpin" : "Pin" };
+            pin.Click += delegate
+            {
+                task.Pinned = !task.Pinned;
+                _app.SaveTasks();
+                RefreshTasksUI();
+            };
+            menu.Items.Add(pin);
+
+            MenuItem del = new MenuItem { Header = "Delete", Foreground = _palette.Err };
+            del.Click += delegate { _app.DeleteTask(task.Id); };
+            menu.Items.Add(del);
+
+            menu.IsOpen = true;
+        }
+
+        private void OpenRecentDirsMenu(FrameworkElement target)
+        {
+            ContextMenu menu = new ContextMenu();
+            menu.PlacementTarget = target;
+            menu.Placement = PlacementMode.Bottom;
+            menu.Opened += delegate { _activePopupOpen = true; };
+            menu.Closed += delegate { _activePopupOpen = false; };
+
+            List<string> recents = _app.Settings.RecentDirs ?? new List<string>();
+            for (int i = 0; i < recents.Count; i++)
+            {
+                string dirPath = recents[i];
+                if (string.IsNullOrEmpty(dirPath) || !Directory.Exists(dirPath)) continue;
+                MenuItem mi = new MenuItem
+                {
+                    Header = ShortFolderName(dirPath),
+                    ToolTip = dirPath,
+                    IsChecked = string.Equals(dirPath, _draftWorkDir, StringComparison.OrdinalIgnoreCase)
+                };
+                string cap = dirPath;
+                mi.Click += delegate { ApplyWorkDir(cap); };
+                menu.Items.Add(mi);
+            }
+
+            if (menu.Items.Count > 0) menu.Items.Add(new Separator());
+
+            MenuItem browse = new MenuItem { Header = "Browse folder\u2026" };
+            browse.Click += delegate { PickWorkDir(); };
+            menu.Items.Add(browse);
+
+            if (!string.IsNullOrEmpty(_draftWorkDir) && Directory.Exists(_draftWorkDir))
+            {
+                MenuItem explore = new MenuItem { Header = "Open in Explorer" };
+                explore.Click += delegate
+                {
+                    try { Process.Start("explorer.exe", _draftWorkDir); } catch { }
+                };
+                menu.Items.Add(explore);
+            }
+
+            menu.IsOpen = true;
+        }
+
+        private void ApplyWorkDir(string path)
+        {
+            if (string.IsNullOrEmpty(path) || !Directory.Exists(path)) return;
+            _draftWorkDir = path;
+            _app.Settings.DefaultWorkDir = path;
+            if (_app.Settings.RecentDirs == null) _app.Settings.RecentDirs = new List<string>();
+            _app.Settings.RecentDirs.RemoveAll(delegate(string x) { return string.Equals(x, path, StringComparison.OrdinalIgnoreCase); });
+            _app.Settings.RecentDirs.Insert(0, path);
+            if (_app.Settings.RecentDirs.Count > 8) _app.Settings.RecentDirs.RemoveAt(8);
+            _app.SaveSettings();
+            if (_activeTab == "tasks")
+            {
+                string prevDraft = _promptBox != null ? _promptBox.Text : "";
+                int prevCaret = _promptBox != null ? _promptBox.CaretIndex : 0;
+                SwitchTab("tasks");
+                if (_promptBox != null && !string.IsNullOrEmpty(prevDraft))
+                {
+                    _suppressSlashUpdate = true;
+                    _promptBox.Text = prevDraft;
+                    _promptBox.CaretIndex = Math.Min(prevCaret, prevDraft.Length);
+                    _suppressSlashUpdate = false;
+                }
+            }
+        }
+
+        private void BuildSlashPopup()
+        {
+            _slashListPanel = new StackPanel();
+            _slashPopupSlide = new TranslateTransform(0, 0);
+            _slashPopupBorder = new Border
+            {
+                CornerRadius = new CornerRadius(9),
+                Background = _palette.Surface,
+                BorderBrush = _palette.BorderSoft,
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(3),
+                MinWidth = 220,
+                MaxWidth = 340,
+                MaxHeight = 200,
+                RenderTransform = _slashPopupSlide,
+                Child = new ScrollViewer
+                {
+                    VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                    HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                    Content = _slashListPanel
+                }
+            };
+            _slashPopup = new Popup
+            {
+                PlacementTarget = _promptBox,
+                Placement = PlacementMode.Bottom,
+                VerticalOffset = 4,
+                AllowsTransparency = true,
+                StaysOpen = true,
+                Focusable = false,
+                PopupAnimation = PopupAnimation.None,
+                Child = _slashPopupBorder
+            };
+            _slashPopup.Opened += delegate
+            {
+                _activePopupOpen = true;
+                FadeReveal(_slashPopupBorder, _slashPopupSlide, -5.0, 120);
+            };
+            _slashPopup.Closed += delegate { _activePopupOpen = false; };
+        }
+
+        private void UpdateSlashSuggestions()
+        {
+            if (_promptBox == null || _slashPopup == null) return;
+            string txt = _promptBox.Text ?? "";
+            if (!txt.StartsWith("/") || txt.IndexOfAny(new[] { ' ', '\t', '\r', '\n' }) >= 0)
+            {
+                CloseSlashPopup();
+                return;
+            }
+            string prefix = txt.Substring(1).ToLowerInvariant();
+            List<SlashCommandInfo> all = GetMergedSlashCommands();
+            _slashMatches = all.Where(delegate(SlashCommandInfo c)
+            {
+                string nm = (c.Name ?? "").TrimStart('/').ToLowerInvariant();
+                return prefix.Length == 0 || nm.StartsWith(prefix) || nm.Contains(prefix);
+            }).Take(8).ToList();
+
+            if (_slashMatches.Count == 0)
+            {
+                CloseSlashPopup();
+                return;
+            }
+
+            if (_slashSelectedIndex >= _slashMatches.Count) _slashSelectedIndex = 0;
+            if (_slashSelectedIndex < 0) _slashSelectedIndex = 0;
+            RenderSlashPopupItems();
+            if (!_slashPopup.IsOpen) _slashPopup.IsOpen = true;
+        }
+
+        private List<SlashCommandInfo> GetMergedSlashCommands()
+        {
+            List<SlashCommandInfo> res = new List<SlashCommandInfo>();
+            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            List<SlashCommandInfo> acpCmds = _app.GetSlashCommands();
+            if (acpCmds != null)
+            {
+                for (int i = 0; i < acpCmds.Count; i++)
+                {
+                    string n = (acpCmds[i].Name ?? "").Trim().TrimStart('/');
+                    if (n.Length == 0 || seen.Contains(n)) continue;
+                    seen.Add(n);
+                    res.Add(new SlashCommandInfo(n, acpCmds[i].Description ?? ""));
+                }
+            }
+            SlashCommandInfo[] defaults = new SlashCommandInfo[]
+            {
+                new SlashCommandInfo("plan", "Step-by-step plan before executing"),
+                new SlashCommandInfo("goal", "Run thoroughly until goal is achieved"),
+                new SlashCommandInfo("compact", "Summarize context to free space"),
+                new SlashCommandInfo("browser", "Interactive web browsing task"),
+                new SlashCommandInfo("help", "Show available commands")
+            };
+            for (int i = 0; i < defaults.Length; i++)
+            {
+                if (seen.Add(defaults[i].Name)) res.Add(defaults[i]);
+            }
+            return res;
+        }
+
+        private void RenderSlashPopupItems()
+        {
+            if (_slashListPanel == null) return;
+            _slashListPanel.Children.Clear();
+            for (int i = 0; i < _slashMatches.Count; i++)
+            {
+                SlashCommandInfo cmd = _slashMatches[i];
+                bool sel = (i == _slashSelectedIndex);
+                Border row = new Border
+                {
+                    CornerRadius = new CornerRadius(6),
+                    Background = sel ? _palette.SurfaceAlt : Brushes.Transparent,
+                    Padding = new Thickness(8, 5, 8, 5),
+                    Cursor = Cursors.Hand
+                };
+                DockPanel dp = new DockPanel();
+                TextBlock nm = new TextBlock
+                {
+                    Text = "/" + cmd.Name.TrimStart('/'),
+                    FontFamily = Themes.MonoFont(),
+                    FontSize = 11.0,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = sel ? _palette.Accent : _palette.Ink,
+                    Margin = new Thickness(0, 0, 8, 0)
+                };
+                DockPanel.SetDock(nm, Dock.Left);
+                dp.Children.Add(nm);
+                if (!string.IsNullOrEmpty(cmd.Description))
+                {
+                    dp.Children.Add(new TextBlock
+                    {
+                        Text = cmd.Description,
+                        FontSize = 10.2,
+                        Foreground = _palette.Muted,
+                        TextTrimming = TextTrimming.CharacterEllipsis,
+                        VerticalAlignment = VerticalAlignment.Center
+                    });
+                }
+                row.Child = dp;
+                int capIdx = i;
+                row.MouseEnter += delegate { _slashSelectedIndex = capIdx; RenderSlashPopupItems(); };
+                row.MouseLeftButtonUp += delegate(object s, MouseButtonEventArgs e)
+                {
+                    _slashSelectedIndex = capIdx;
+                    ApplySelectedSlashCommand();
+                    e.Handled = true;
+                };
+                _slashListPanel.Children.Add(row);
+            }
+        }
+
+        private void MoveSlashSelection(int delta)
+        {
+            if (_slashMatches.Count == 0) return;
+            _slashSelectedIndex = (_slashSelectedIndex + delta + _slashMatches.Count) % _slashMatches.Count;
+            RenderSlashPopupItems();
+        }
+
+        private void ApplySelectedSlashCommand()
+        {
+            if (_slashMatches.Count == 0 || _promptBox == null) return;
+            SlashCommandInfo cmd = _slashMatches[_slashSelectedIndex];
+            string text = "/" + cmd.Name.TrimStart('/') + " ";
+            _suppressSlashUpdate = true;
+            _promptBox.Text = text;
+            _promptBox.CaretIndex = text.Length;
+            _suppressSlashUpdate = false;
+            CloseSlashPopup();
+            _promptBox.Focus();
+        }
+
+        private void CloseSlashPopup()
+        {
+            if (_slashPopup != null && _slashPopup.IsOpen) _slashPopup.IsOpen = false;
+        }
+
+        private void StartRunningPulseDots()
+        {
+            if (!IsVisible) return;
+            for (int i = 0; i < _pulsingDots.Count; i++)
+            {
+                DoubleAnimation pulse = new DoubleAnimation(1.0, 0.32, TimeSpan.FromMilliseconds(900))
+                {
+                    AutoReverse = true,
+                    RepeatBehavior = RepeatBehavior.Forever,
+                    EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut }
+                };
+                _pulsingDots[i].BeginAnimation(UIElement.OpacityProperty, pulse);
+            }
+        }
+
+        private void StopRunningPulseDots()
+        {
+            for (int i = 0; i < _pulsingDots.Count; i++)
+            {
+                _pulsingDots[i].BeginAnimation(UIElement.OpacityProperty, null);
+                _pulsingDots[i].Opacity = 1.0;
+            }
         }
 
         private void TryPasteClipboardImage()
@@ -1843,6 +3088,7 @@ namespace AgyDeck
         {
             if (_attachChips == null) return;
             _attachChips.Children.Clear();
+            _attachChips.Visibility = _draftAttachments.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
             for (int i = 0; i < _draftAttachments.Count; i++)
             {
                 TaskAttachment att = _draftAttachments[i];
@@ -1885,23 +3131,18 @@ namespace AgyDeck
 
         private void PickWorkDir()
         {
-            using (System.Windows.Forms.FolderBrowserDialog dlg = new System.Windows.Forms.FolderBrowserDialog())
+            SuppressBlurHide(true);
+            try
             {
-                dlg.Description = "Choose working folder for Antigravity tasks";
-                if (Directory.Exists(_draftWorkDir)) dlg.SelectedPath = _draftWorkDir;
-                if (dlg.ShowDialog() == System.Windows.Forms.DialogResult.OK && !string.IsNullOrEmpty(dlg.SelectedPath))
+                using (System.Windows.Forms.FolderBrowserDialog dlg = new System.Windows.Forms.FolderBrowserDialog())
                 {
-                    _draftWorkDir = dlg.SelectedPath;
-                    _app.Settings.DefaultWorkDir = dlg.SelectedPath;
-                    if (!_app.Settings.RecentDirs.Contains(dlg.SelectedPath))
-                    {
-                        _app.Settings.RecentDirs.Insert(0, dlg.SelectedPath);
-                        if (_app.Settings.RecentDirs.Count > 8) _app.Settings.RecentDirs.RemoveAt(8);
-                    }
-                    _app.SaveSettings();
-                    if (_activeTab == "tasks") SwitchTab("tasks");
+                    dlg.Description = "Choose working folder for Antigravity tasks";
+                    if (Directory.Exists(_draftWorkDir)) dlg.SelectedPath = _draftWorkDir;
+                    if (dlg.ShowDialog() == System.Windows.Forms.DialogResult.OK && !string.IsNullOrEmpty(dlg.SelectedPath))
+                        ApplyWorkDir(dlg.SelectedPath);
                 }
             }
+            finally { SuppressBlurHide(false); }
         }
 
         // =========================================================================
@@ -1922,12 +3163,13 @@ namespace AgyDeck
             _threadSearchBox = new TextBox
             {
                 FontSize = 11.6,
-                Padding = new Thickness(8, 5, 8, 5),
+                Padding = new Thickness(9, 5.5, 9, 5.5),
                 Background = _palette.InputBg,
                 Foreground = _palette.Ink,
                 CaretBrush = _palette.Accent,
                 BorderBrush = _palette.BorderSoft,
                 BorderThickness = new Thickness(1),
+                Tag = "Search saved CLI threads\u2026",
                 ToolTip = "Filter saved CLI conversations"
             };
             _threadSearchBox.TextChanged += delegate { RenderThreadsList(); };
@@ -2023,8 +3265,11 @@ namespace AgyDeck
                 btns.Children.Add(MakeTinyAction("Resume", _palette.Accent, delegate
                 {
                     TaskItem t = _app.ImportThreadForFollowUp(captured);
-                    _expandedTaskId = t.Id;
-                    SwitchTab("tasks");
+                    if (t != null)
+                    {
+                        _expandedTaskId = t.Id;
+                        SwitchTab("tasks");
+                    }
                 }));
                 btns.Children.Add(MakeTinyAction("CLI", _palette.InkSoft, delegate
                 {
@@ -2289,6 +3534,7 @@ namespace AgyDeck
             // Behavior switches
             _settingsPanel.Children.Add(MakeSectionHeading("BEHAVIOR"));
             _settingsPanel.Children.Add(MakeToggleRow("Always on top across windows", s.AlwaysOnTop, delegate(bool v) { s.AlwaysOnTop = v; _app.SaveAndApplyAppearance(); }));
+            _settingsPanel.Children.Add(MakeToggleRow("Collapse when clicking outside (unpinned)", s.AutoHideOnBlur, delegate(bool v) { s.AutoHideOnBlur = v; _app.SaveSettings(); }));
             _settingsPanel.Children.Add(MakeToggleRow("Auto-hide during fullscreen apps & video", s.AutoHideFullscreen, delegate(bool v) { s.AutoHideFullscreen = v; _app.SaveSettings(); }));
             _settingsPanel.Children.Add(MakeToggleRow("Quiet / Do Not Disturb mode", s.QuietMode, delegate(bool v) { s.QuietMode = v; _app.SaveAndApplyAppearance(); }));
             _settingsPanel.Children.Add(MakeToggleRow("Start AgyDeck with Windows", s.StartWithWindows, delegate(bool v)
@@ -2337,6 +3583,139 @@ namespace AgyDeck
                 new[] { "Ctrl+Alt+Space", "Alt+Shift+A", "Ctrl+Shift+A", "Off" },
                 new[] { "Ctrl+Alt+Space", "Alt+Shift+A", "Ctrl+Shift+A", "Off" },
                 delegate(string v) { s.Hotkey = v; _app.SaveSettings(); _app.RegisterGlobalHotkey(); }));
+            _settingsPanel.Children.Add(MakeChoiceRow("Capture hotkey", s.QuickCaptureHotkey,
+                new[] { "Ctrl+Alt+S", "Ctrl+Shift+S", "Alt+Shift+S", "Off" },
+                new[] { "Ctrl+Alt+S", "Ctrl+Shift+S", "Alt+Shift+S", "Off" },
+                delegate(string v) { s.QuickCaptureHotkey = v; _app.SaveSettings(); _app.RegisterGlobalHotkey(); }));
+
+            // Customizable Quick Snippets
+            _settingsPanel.Children.Add(MakeSectionHeading("QUICK SNIPPETS"));
+            Border snipCard = new Border
+            {
+                Padding = new Thickness(9, 8, 9, 8),
+                CornerRadius = new CornerRadius(9),
+                Background = _palette.Surface,
+                BorderBrush = _palette.BorderSoft,
+                BorderThickness = new Thickness(1),
+                Margin = new Thickness(0, 0, 0, 10)
+            };
+            StackPanel snipStack = new StackPanel();
+            if (s.QuickSnippets == null) s.QuickSnippets = AppSettings.DefaultQuickSnippets();
+            StackPanel snipList = new StackPanel();
+            Action rebuildSnipList = null;
+            rebuildSnipList = delegate
+            {
+                snipList.Children.Clear();
+                for (int si = 0; si < s.QuickSnippets.Count; si++)
+                {
+                    QuickSnippet qs = s.QuickSnippets[si];
+                    DockPanel row = new DockPanel { Margin = new Thickness(0, 0, 0, 4) };
+                    TextBlock delX = new TextBlock
+                    {
+                        Text = "\u00D7",
+                        FontSize = 12,
+                        FontWeight = FontWeights.Bold,
+                        Foreground = _palette.Muted,
+                        Cursor = Cursors.Hand,
+                        Padding = new Thickness(6, 0, 2, 0),
+                        VerticalAlignment = VerticalAlignment.Center
+                    };
+                    DockPanel.SetDock(delX, Dock.Right);
+                    QuickSnippet capQs = qs;
+                    delX.MouseEnter += delegate { delX.Foreground = _palette.Err; };
+                    delX.MouseLeave += delegate { delX.Foreground = _palette.Muted; };
+                    delX.MouseLeftButtonUp += delegate
+                    {
+                        s.QuickSnippets.Remove(capQs);
+                        _app.SaveSettings();
+                        rebuildSnipList();
+                    };
+                    row.Children.Add(delX);
+                    Border badge = new Border
+                    {
+                        CornerRadius = new CornerRadius(5),
+                        Background = _palette.SurfaceAlt,
+                        Padding = new Thickness(6, 2, 6, 2),
+                        Margin = new Thickness(0, 0, 7, 0),
+                        Child = new TextBlock { Text = qs.Label, FontSize = 10, FontWeight = FontWeights.SemiBold, Foreground = _palette.Ink }
+                    };
+                    DockPanel.SetDock(badge, Dock.Left);
+                    row.Children.Add(badge);
+                    row.Children.Add(new TextBlock
+                    {
+                        Text = qs.Prompt,
+                        FontFamily = Themes.MonoFont(),
+                        FontSize = 9.5,
+                        Foreground = _palette.Muted,
+                        TextTrimming = TextTrimming.CharacterEllipsis,
+                        VerticalAlignment = VerticalAlignment.Center
+                    });
+                    snipList.Children.Add(row);
+                }
+            };
+            rebuildSnipList();
+            snipStack.Children.Add(snipList);
+
+            Grid addRow = new Grid { Margin = new Thickness(0, 4, 0, 0) };
+            addRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(82) });
+            addRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(5) });
+            addRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            addRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(5) });
+            addRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            TextBox lblIn = new TextBox
+            {
+                Height = 25, FontSize = 10.6, Padding = new Thickness(6, 3, 6, 3),
+                Background = _palette.InputBg, Foreground = _palette.Ink, BorderBrush = _palette.BorderSoft,
+                BorderThickness = new Thickness(1), Tag = "Label", VerticalContentAlignment = VerticalAlignment.Center
+            };
+            Grid.SetColumn(lblIn, 0);
+            TextBox prmIn = new TextBox
+            {
+                Height = 25, FontSize = 10.6, Padding = new Thickness(6, 3, 6, 3),
+                Background = _palette.InputBg, Foreground = _palette.Ink, BorderBrush = _palette.BorderSoft,
+                BorderThickness = new Thickness(1), Tag = "Prompt prefix\u2026", VerticalContentAlignment = VerticalAlignment.Center
+            };
+            Grid.SetColumn(prmIn, 2);
+            Border addBtn = MakeSecondaryButton("Add", delegate
+            {
+                string l = lblIn.Text.Trim();
+                string p = prmIn.Text;
+                if (l.Length == 0 || string.IsNullOrWhiteSpace(p)) return;
+                if (s.QuickSnippets.Count >= 10) return;
+                s.QuickSnippets.Add(new QuickSnippet(l, p));
+                lblIn.Text = "";
+                prmIn.Text = "";
+                _app.SaveSettings();
+                rebuildSnipList();
+            });
+            addBtn.Height = 25;
+            addBtn.Padding = new Thickness(9, 0, 9, 0);
+            Grid.SetColumn(addBtn, 4);
+            addRow.Children.Add(lblIn);
+            addRow.Children.Add(prmIn);
+            addRow.Children.Add(addBtn);
+            snipStack.Children.Add(addRow);
+
+            TextBlock resetSnips = new TextBlock
+            {
+                Text = "Reset default snippets",
+                FontSize = 9.6,
+                Foreground = _palette.Muted,
+                Cursor = Cursors.Hand,
+                Margin = new Thickness(1, 5, 0, 0),
+                HorizontalAlignment = HorizontalAlignment.Right
+            };
+            resetSnips.MouseEnter += delegate { resetSnips.Foreground = _palette.Accent; };
+            resetSnips.MouseLeave += delegate { resetSnips.Foreground = _palette.Muted; };
+            resetSnips.MouseLeftButtonUp += delegate
+            {
+                s.QuickSnippets = AppSettings.DefaultQuickSnippets();
+                _app.SaveSettings();
+                rebuildSnipList();
+            };
+            snipStack.Children.Add(resetSnips);
+            snipCard.Child = snipStack;
+            _settingsPanel.Children.Add(snipCard);
 
             // Engine Diagnostics
             _settingsPanel.Children.Add(MakeSectionHeading("ANTIGRAVITY ENGINE"));
@@ -2536,20 +3915,25 @@ namespace AgyDeck
 
         private Border MakeChipSvgButton(string pathData, string tooltip, Action onClick)
         {
+            return MakeChipSvgButton(pathData, tooltip, onClick, false);
+        }
+
+        private Border MakeChipSvgButton(string pathData, string tooltip, Action onClick, bool ghost)
+        {
             Border b = new Border
             {
                 Width = 28, Height = 28,
-                CornerRadius = new CornerRadius(6),
-                Background = _palette.InputBg,
-                BorderBrush = _palette.BorderSoft,
-                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(7),
+                Background = ghost ? Brushes.Transparent : _palette.InputBg,
+                BorderBrush = ghost ? Brushes.Transparent : _palette.BorderSoft,
+                BorderThickness = new Thickness(ghost ? 0 : 1),
                 Cursor = Cursors.Hand,
                 ToolTip = tooltip
             };
             System.Windows.Shapes.Path ico = new System.Windows.Shapes.Path
             {
                 Data = Geometry.Parse(pathData),
-                Stroke = _palette.InkSoft,
+                Stroke = ghost ? _palette.Muted : _palette.InkSoft,
                 StrokeThickness = 1.4,
                 StrokeStartLineCap = PenLineCap.Round,
                 StrokeEndLineCap = PenLineCap.Round,
@@ -2561,8 +3945,16 @@ namespace AgyDeck
                 VerticalAlignment = VerticalAlignment.Center
             };
             b.Child = ico;
-            b.MouseEnter += delegate { b.BorderBrush = _palette.Accent; ico.Stroke = _palette.Accent; };
-            b.MouseLeave += delegate { b.BorderBrush = _palette.BorderSoft; ico.Stroke = _palette.InkSoft; };
+            b.MouseEnter += delegate
+            {
+                if (ghost) { b.Background = _palette.SurfaceAlt; ico.Stroke = _palette.Ink; }
+                else { b.BorderBrush = _palette.Accent; ico.Stroke = _palette.Accent; }
+            };
+            b.MouseLeave += delegate
+            {
+                if (ghost) { b.Background = Brushes.Transparent; ico.Stroke = _palette.Muted; }
+                else { b.BorderBrush = _palette.BorderSoft; ico.Stroke = _palette.InkSoft; }
+            };
             b.MouseLeftButtonUp += delegate { if (onClick != null) onClick(); };
             return b;
         }
@@ -2631,6 +4023,7 @@ namespace AgyDeck
                 if (onClick != null) onClick();
                 e.Handled = true;
             };
+            AttachPressScale(b);
             return b;
         }
 

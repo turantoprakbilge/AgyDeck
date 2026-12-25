@@ -4,7 +4,6 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
-using System.Windows.Media.Effects;
 using System.Windows.Shapes;
 using System.Windows.Threading;
 
@@ -63,15 +62,7 @@ namespace AgyDeck
                 Background = _palette.BubbleBg,
                 BorderBrush = _palette.BubbleBorder,
                 BorderThickness = new Thickness(1.5),
-                Cursor = Cursors.Hand,
-                Effect = new DropShadowEffect
-                {
-                    Color = _palette.ShadowColor,
-                    BlurRadius = 14,
-                    ShadowDepth = 3,
-                    Opacity = 0.45,
-                    RenderingBias = RenderingBias.Performance
-                }
+                Cursor = Cursors.Hand
             };
             Grid.SetRow(_card, 0);
 

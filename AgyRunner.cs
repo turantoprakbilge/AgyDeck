@@ -68,7 +68,9 @@ namespace AgyDeck
         {
             AppSettings s = _getSettings != null ? _getSettings() : null;
             string dir = s != null ? s.DefaultWorkDir : StoragePaths.GetDefaultScratchDir();
-            string model = GeminiApiClient.AgyModelId;
+            string model = s != null && !GeminiApiClient.IsApiModel(s.DefaultModel)
+                ? GeminiApiClient.NormalizeModel(s.DefaultModel)
+                : GeminiApiClient.AgyModelId;
             string mode = s != null ? s.DefaultMode : "auto";
             _acp.PreWarmAsync(dir, model, mode);
         }
@@ -264,7 +266,7 @@ namespace AgyDeck
                     if (cols.Length < 3) continue;
                     string pctRaw = cols[2].Replace("%", "").Trim();
                     int pct;
-                    if (!int.TryParse(pctRaw, out pct)) continue;
+                    if (!int.TryParse(pctRaw, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out pct)) continue;
                     list.Add(new QuotaEntry
                     {
                         Group = cols[0].Trim(),
@@ -386,8 +388,21 @@ namespace AgyDeck
                     if (_shuttingDown || _queue.Count == 0 || _runningProcs.Count >= maxP)
                         break;
                     next = _queue.Dequeue();
-                    if (_cancelledIds.Contains(next.Task.Id))
+                    if (_cancelledIds.Remove(next.Task.Id))
+                    {
+                        lock (next.Task)
+                        {
+                            if (next.Task.Status == "queued")
+                            {
+                                next.Task.Status = "cancelled";
+                                next.Task.PendingApproval = null;
+                                next.Task.CurrentActivity = "Cancelled";
+                                next.Task.FinishedAtUtc = DateTime.UtcNow.ToString("o");
+                            }
+                        }
+                        RaiseUpdated(next.Task);
                         continue;
+                    }
                     // Reserve slot with null placeholder until Process starts
                     _runningProcs[next.Task.Id] = null;
                 }
@@ -405,12 +420,31 @@ namespace AgyDeck
             Process toKill = null;
             string acpSid = null;
             System.Net.HttpWebRequest toAbort = null;
+            TaskItem queuedTask = null;
             lock (_queueLock)
             {
                 _cancelledIds.Add(taskId);
                 _runningProcs.TryGetValue(taskId, out toKill);
                 _runningAcpSessions.TryGetValue(taskId, out acpSid);
                 _runningWebReqs.TryGetValue(taskId, out toAbort);
+                if (!_runningProcs.ContainsKey(taskId))
+                {
+                    foreach (PendingJob j in _queue)
+                    {
+                        if (j.Task != null && j.Task.Id == taskId) { queuedTask = j.Task; break; }
+                    }
+                }
+            }
+            if (queuedTask != null)
+            {
+                lock (queuedTask)
+                {
+                    queuedTask.Status = "cancelled";
+                    queuedTask.PendingApproval = null;
+                    queuedTask.CurrentActivity = "Cancelled";
+                    queuedTask.FinishedAtUtc = DateTime.UtcNow.ToString("o");
+                }
+                RaiseUpdated(queuedTask);
             }
             if (!string.IsNullOrEmpty(acpSid))
                 _acp.CancelSession(acpSid);
@@ -514,10 +548,12 @@ namespace AgyDeck
                     throw new InvalidOperationException("Local agy.exe not found and GEMINI_API_KEY is not set.");
                 }
 
-                string builtPrompt = BuildEffectivePrompt(task, job.PromptText, turnAtts, job.IsFollowUp);
+                // ACP sends the prompt over stdin JSON-RPC, so it has no Windows command-line limit:
+                // only the CLI fallback needs to spill very long prompts to a temp file.
+                string acpPrompt = BuildEffectivePrompt(task, job.PromptText, turnAtts, job.IsFollowUp, false);
 
                 // Fast path: persistent warm `agy acp` daemon (skips ~1.7s cold start + 0.9s session/new!)
-                if ((task.Mode ?? "auto") != "sandbox" && TryExecuteViaAcp(task, builtPrompt, turnAtts, timeoutSec, job.IsFollowUp, sw, out ok))
+                if ((task.Mode ?? "auto") != "sandbox" && TryExecuteViaAcp(task, acpPrompt, turnAtts, timeoutSec, job.IsFollowUp, sw, out ok))
                 {
                     if (ok || !GeminiApiClient.HasApiKey() || IsCancelled(task.Id) || _shuttingDown)
                         return;
@@ -532,6 +568,7 @@ namespace AgyDeck
                     Storage.Log("ExecuteJob falling back to CLI print mode for task " + task.Id + " (mode=" + (task.Mode ?? "auto") + ")");
                 }
 
+                string builtPrompt = BuildEffectivePrompt(task, job.PromptText, turnAtts, job.IsFollowUp, true);
                 string args = BuildArgs(task, builtPrompt, turnAtts, timeoutSec, job.IsFollowUp);
 
                 var psi = new ProcessStartInfo(agy, args)
@@ -1249,11 +1286,34 @@ namespace AgyDeck
             if (tot > task.TotalTokens) task.TotalTokens = tot;
         }
 
-        private static string BuildEffectivePrompt(TaskItem task, string userPrompt, List<TaskAttachment> turnAttachments, bool isFollowUp)
+        private static string BuildEffectivePrompt(TaskItem task, string userPrompt, List<TaskAttachment> turnAttachments, bool isFollowUp, bool forCommandLine)
         {
             StringBuilder sb = new StringBuilder();
             string cleanPrompt = (userPrompt ?? "").Trim();
             if (string.IsNullOrEmpty(cleanPrompt)) cleanPrompt = "Please review the attached file(s).";
+
+            // If continuing a session that has no ACP conversation ID yet (e.g. started on API Backup),
+            // carry over recent turns so the mini-chat keeps context seamlessly.
+            if (isFollowUp && task != null && string.IsNullOrEmpty(task.ConversationId) && task.Turns != null && task.Turns.Count > 1)
+            {
+                int end = task.Turns.Count;
+                if (end > 0 && string.Equals(task.Turns[end - 1].Role, "user", StringComparison.OrdinalIgnoreCase))
+                    end--;
+                int start = Math.Max(0, end - 8);
+                if (start < end)
+                {
+                    sb.AppendLine("Previous conversation context:");
+                    for (int i = start; i < end; i++)
+                    {
+                        TaskTurn t = task.Turns[i];
+                        if (t == null || string.IsNullOrEmpty(t.Text)) continue;
+                        string role = string.Equals(t.Role, "assistant", StringComparison.OrdinalIgnoreCase) ? "Assistant" : "User";
+                        sb.AppendLine(role + ": " + t.Text.Trim());
+                    }
+                    sb.AppendLine();
+                    sb.AppendLine("Follow-up message:");
+                }
+            }
 
             sb.Append(cleanPrompt);
 
@@ -1271,11 +1331,11 @@ namespace AgyDeck
             }
 
             string full = sb.ToString();
-            if (full.Length > 20000)
+            if (forCommandLine && full.Length > 20000)
             {
                 string promptFile = Path.Combine(StoragePaths.GetAttachmentsDir(),
                     "prompt-" + task.Id + "-" + DateTime.UtcNow.Ticks.ToString("x") + ".txt");
-                File.WriteAllText(promptFile, full, Encoding.UTF8);
+                File.WriteAllText(promptFile, full, new UTF8Encoding(false));
                 return "Read and fulfill the full task instructions stored in: " + promptFile;
             }
             return full;
@@ -1299,6 +1359,8 @@ namespace AgyDeck
             }
 
             AppendArg(sb, "--output-format", "stream-json");
+            // Headless print mode: never interpret a prompt starting with "/" as an interactive slash command
+            sb.Append("--disable-slash-commands ");
             AppendArg(sb, "--print-timeout", timeoutSec + "s");
 
             HashSet<string> addedDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);

@@ -36,9 +36,9 @@ namespace AgyDeck
             if (hz > 240) hz = 240;
             TargetRefreshRate = hz;
 
-            // Hardware-accelerated Direct3D / DWM composition for true 120/144+ Hz scrolling & animations.
-            // Idle GPU stays 0% because CompositionTarget.Rendering is strictly detached when idle.
-            RenderOptions.ProcessRenderMode = RenderMode.Default;
+            // Software rendering keeps lightweight companion idle GPU at 0.00% with zero VRAM allocation
+            // while preserving crisp HiDPI vector/text rendering and 120/144+ Hz smooth animations.
+            RenderOptions.ProcessRenderMode = RenderMode.SoftwareOnly;
 
             try
             {
@@ -61,7 +61,7 @@ namespace AgyDeck
                 }
             }
 
-            Storage.Log("RenderPerf initialized: mode=HardwareDefault, tier=" +
+            Storage.Log("RenderPerf initialized: mode=SoftwareOnly, tier=" +
                 (RenderCapability.Tier >> 16) + ", maxHz=" + hz);
         }
 

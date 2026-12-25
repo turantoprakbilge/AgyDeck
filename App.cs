@@ -24,9 +24,12 @@ namespace AgyDeck
 {
     public class HotkeySink : NativeWindow, IDisposable
     {
-        private const int HotkeyId = 0xA67D;
+        private const int ToggleHotkeyId = 0xA67D;
+        private const int CaptureHotkeyId = 0xA67E;
         public event Action HotkeyPressed;
-        private bool _registered = false;
+        public event Action CaptureHotkeyPressed;
+        private bool _regToggle = false;
+        private bool _regCapture = false;
 
         public HotkeySink()
         {
@@ -36,7 +39,30 @@ namespace AgyDeck
 
         public bool Register(string spec)
         {
-            Unregister();
+            if (_regToggle)
+            {
+                try { NativeWin.UnregisterHotKey(Handle, ToggleHotkeyId); } catch { }
+                _regToggle = false;
+            }
+            bool ok = RegisterSingle(ToggleHotkeyId, spec);
+            _regToggle = ok && !string.IsNullOrEmpty(spec) && !spec.Equals("Off", StringComparison.OrdinalIgnoreCase);
+            return ok;
+        }
+
+        public bool RegisterCapture(string spec)
+        {
+            if (_regCapture)
+            {
+                try { NativeWin.UnregisterHotKey(Handle, CaptureHotkeyId); } catch { }
+                _regCapture = false;
+            }
+            bool ok = RegisterSingle(CaptureHotkeyId, spec);
+            _regCapture = ok && !string.IsNullOrEmpty(spec) && !spec.Equals("Off", StringComparison.OrdinalIgnoreCase);
+            return ok;
+        }
+
+        private bool RegisterSingle(int id, string spec)
+        {
             if (string.IsNullOrEmpty(spec) || spec.Equals("Off", StringComparison.OrdinalIgnoreCase))
                 return true;
 
@@ -53,24 +79,36 @@ namespace AgyDeck
                 else if (t.Length == 1 && t[0] >= 'a' && t[0] <= 'z') vk = (uint)char.ToUpperInvariant(t[0]);
             }
             if (vk == 0) return false;
-            _registered = NativeWin.RegisterHotKey(Handle, HotkeyId, mods, vk);
-            return _registered;
+            return NativeWin.RegisterHotKey(Handle, id, mods, vk);
         }
 
         public void Unregister()
         {
-            if (_registered)
+            if (_regToggle)
             {
-                try { NativeWin.UnregisterHotKey(Handle, HotkeyId); } catch { }
-                _registered = false;
+                try { NativeWin.UnregisterHotKey(Handle, ToggleHotkeyId); } catch { }
+                _regToggle = false;
+            }
+            if (_regCapture)
+            {
+                try { NativeWin.UnregisterHotKey(Handle, CaptureHotkeyId); } catch { }
+                _regCapture = false;
             }
         }
 
         protected override void WndProc(ref Message m)
         {
-            if (m.Msg == NativeWin.WM_HOTKEY && m.WParam.ToInt32() == HotkeyId)
+            if (m.Msg == NativeWin.WM_HOTKEY)
             {
-                if (HotkeyPressed != null) HotkeyPressed();
+                int id = m.WParam.ToInt32();
+                if (id == ToggleHotkeyId)
+                {
+                    if (HotkeyPressed != null) HotkeyPressed();
+                }
+                else if (id == CaptureHotkeyId)
+                {
+                    if (CaptureHotkeyPressed != null) CaptureHotkeyPressed();
+                }
             }
             base.WndProc(ref m);
         }
@@ -109,6 +147,7 @@ namespace AgyDeck
         private DateTime _lastSaveTasksAt = DateTime.MinValue;
         private bool _saveTasksPending = false;
         private bool _exiting = false;
+        private bool _snipping = false;
         private EventWaitHandle _wakeHandle;
         private bool _startMinimized = false;
         private CompanionMood _lastMood = (CompanionMood)(-1);
@@ -299,16 +338,11 @@ namespace AgyDeck
         {
             if (_drawer.IsVisible)
             {
-                _drawer.Hide();
+                _drawer.HideAnimated();
             }
             else
             {
-                EnsureCompanionVisible();
-                _bubble.Dismiss();
-                RepositionOverlays();
-                _drawer.Show();
-                RepositionOverlays();
-                _drawer.Activate();
+                OpenDrawerAndFocus(null);
             }
         }
 
@@ -319,11 +353,59 @@ namespace AgyDeck
             if (!_drawer.IsVisible)
             {
                 RepositionOverlays();
-                _drawer.Show();
+                _drawer.ShowAnimated();
                 RepositionOverlays();
             }
+            IntPtr hwnd = new System.Windows.Interop.WindowInteropHelper(_drawer).Handle;
+            NativeWin.ForceForeground(hwnd);
             _drawer.Activate();
             _drawer.FocusComposerWithFiles(files);
+        }
+
+        public void StartScreenSnip()
+        {
+            if (_snipping) return;
+            _snipping = true;
+            bool wasDrawerVisible = _drawer.IsVisible;
+            _drawer.SuppressBlurHide(true);
+            if (wasDrawerVisible) _drawer.Hide();
+            _bubble.Dismiss();
+
+            // Yield briefly so DWM finishes removing the drawer before capturing desktop pixels
+            _wpfApp.Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(delegate
+            {
+                ScreenSnipWindow snip = new ScreenSnipWindow(Themes.Get(Settings.Theme));
+                snip.Captured += delegate(string pngPath)
+                {
+                    _snipping = false;
+                    _drawer.SuppressBlurHide(false);
+                    OpenDrawerAndFocus(new string[] { pngPath });
+                };
+                snip.Cancelled += delegate
+                {
+                    _snipping = false;
+                    _drawer.SuppressBlurHide(false);
+                    if (wasDrawerVisible) OpenDrawerAndFocus(null);
+                };
+                snip.Show();
+                snip.Activate();
+            }));
+        }
+
+        public void OpenDrawerWithClipboard()
+        {
+            EnsureCompanionVisible();
+            _bubble.Dismiss();
+            if (!_drawer.IsVisible)
+            {
+                RepositionOverlays();
+                _drawer.ShowAnimated();
+                RepositionOverlays();
+            }
+            IntPtr hwnd = new System.Windows.Interop.WindowInteropHelper(_drawer).Handle;
+            NativeWin.ForceForeground(hwnd);
+            _drawer.Activate();
+            _drawer.GrabClipboardIntoComposer();
         }
 
         public void OpenTask(string taskId)
@@ -333,7 +415,7 @@ namespace AgyDeck
             if (!_drawer.IsVisible)
             {
                 RepositionOverlays();
-                _drawer.Show();
+                _drawer.ShowAnimated();
                 RepositionOverlays();
             }
             _drawer.Activate();
@@ -454,15 +536,22 @@ namespace AgyDeck
 
         public void SendFollowUp(TaskItem task, string message)
         {
-            SendFollowUp(task, message, null);
+            SendFollowUp(task, message, null, null);
         }
 
         public void SendFollowUp(TaskItem task, string message, List<TaskAttachment> attachments)
+        {
+            SendFollowUp(task, message, attachments, null);
+        }
+
+        public void SendFollowUp(TaskItem task, string message, List<TaskAttachment> attachments, string modelOverride)
         {
             if (task == null || (string.IsNullOrWhiteSpace(message) && (attachments == null || attachments.Count == 0))) return;
             List<TaskAttachment> turnAtts = attachments != null ? new List<TaskAttachment>(attachments) : new List<TaskAttachment>();
             lock (task)
             {
+                if (!string.IsNullOrEmpty(modelOverride))
+                    task.Model = GeminiApiClient.NormalizeModel(modelOverride);
                 task.Turns.Add(new TaskTurn
                 {
                     Role = "user",
@@ -479,6 +568,29 @@ namespace AgyDeck
             _runner.Enqueue(task, message, true, turnAtts);
             _drawer.RefreshTasksUI();
             RefreshMoodAndTray();
+        }
+
+        public TaskItem RetryTaskWithApiBackup(TaskItem task)
+        {
+            if (task == null) return null;
+            return AssignNewTask(task.Prompt, GeminiApiClient.ApiModelId, task.Mode, task.WorkDir, new List<TaskAttachment>(task.Attachments));
+        }
+
+        public void RenameTask(string taskId, string newTitle)
+        {
+            string clean = (newTitle ?? "").Trim();
+            if (string.IsNullOrEmpty(clean)) return;
+            bool changed = false;
+            lock (Tasks)
+            {
+                TaskItem t = Tasks.FirstOrDefault(delegate(TaskItem x) { return x.Id == taskId; });
+                if (t != null && t.Title != clean) { t.Title = clean; changed = true; }
+            }
+            if (changed)
+            {
+                SaveTasks();
+                _drawer.RefreshTasksUI();
+            }
         }
 
         public void ResolvePermission(TaskItem task, string requestKey, string optionId, bool allowAllForTask)
@@ -543,6 +655,8 @@ namespace AgyDeck
 
         public TaskItem ImportThreadForFollowUp(SavedConversation conv)
         {
+            if (conv == null || !AgyRunner.IsSafeConversationId(conv.Id))
+                return null;
             lock (Tasks)
             {
                 TaskItem existing = Tasks.FirstOrDefault(delegate(TaskItem x) { return x.ConversationId == conv.Id; });
@@ -868,6 +982,9 @@ namespace AgyDeck
             ContextMenuStrip menu = new ContextMenuStrip();
 
             menu.Items.Add("Assign New Task (" + Settings.Hotkey + ")", null, delegate { _wpfApp.Dispatcher.BeginInvoke(new Action(delegate { OpenDrawerAndFocus(null); })); });
+            string capSpec = string.IsNullOrEmpty(Settings.QuickCaptureHotkey) ? "Off" : Settings.QuickCaptureHotkey;
+            menu.Items.Add(capSpec == "Off" ? "Capture Screen Region" : ("Capture Screen Region (" + capSpec + ")"), null, delegate { _wpfApp.Dispatcher.BeginInvoke(new Action(StartScreenSnip)); });
+            menu.Items.Add("Ask with Clipboard", null, delegate { _wpfApp.Dispatcher.BeginInvoke(new Action(OpenDrawerWithClipboard)); });
             menu.Items.Add(Settings.CompanionVisible ? "Hide Companion" : "Show Companion", null, delegate
             {
                 _wpfApp.Dispatcher.BeginInvoke(new Action(delegate
@@ -955,6 +1072,10 @@ namespace AgyDeck
             bool ok = _hotkey.Register(Settings.Hotkey);
             if (!ok && Settings.Hotkey != "Off")
                 Storage.Log("Could not register hotkey: " + Settings.Hotkey);
+            bool okCap = _hotkey.RegisterCapture(Settings.QuickCaptureHotkey);
+            if (!okCap && Settings.QuickCaptureHotkey != "Off")
+                Storage.Log("Could not register capture hotkey: " + Settings.QuickCaptureHotkey);
+            RefreshMoodAndTray();
         }
 
         private void InitHotkey()
@@ -963,6 +1084,10 @@ namespace AgyDeck
             _hotkey.HotkeyPressed += delegate
             {
                 _wpfApp.Dispatcher.BeginInvoke(new Action(ToggleDrawer));
+            };
+            _hotkey.CaptureHotkeyPressed += delegate
+            {
+                _wpfApp.Dispatcher.BeginInvoke(new Action(StartScreenSnip));
             };
             RegisterGlobalHotkey();
         }
@@ -1020,6 +1145,7 @@ namespace AgyDeck
                 }
                 if (_currentTrayIcon != null) _currentTrayIcon.Dispose();
                 if (_baseIcon != null) _baseIcon.Dispose();
+                if (_wakeHandle != null) _wakeHandle.Dispose();
             }
             catch { }
             _wpfApp.Shutdown();

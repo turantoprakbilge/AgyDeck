@@ -232,7 +232,9 @@ namespace AgyDeck
             WireEvents();
 
             _idleTimer = new DispatcherTimer(DispatcherPriority.Background);
-            _idleTimer.Interval = TimeSpan.FromMilliseconds(100);
+            // Low-frequency idle poll (blink scheduling + cursor dead-zone check); the high-Hz render loop
+            // only attaches while hovered/working/bouncing/blinking or while pupils are catching up.
+            _idleTimer.Interval = TimeSpan.FromMilliseconds(250);
             _idleTimer.Tick += OnIdlePollTick;
 
             IsVisibleChanged += delegate
@@ -870,7 +872,7 @@ namespace AgyDeck
             if (_leftPupilTx == null || _rightPupilTx == null) return;
             NativeWin.POINT pt;
             if (!NativeWin.GetCursorPos(out pt)) return;
-            if (Math.Abs(pt.X - _lastCursorX) > 4 || Math.Abs(pt.Y - _lastCursorY) > 4)
+            if (Math.Abs(pt.X - _lastCursorX) > 6 || Math.Abs(pt.Y - _lastCursorY) > 6)
             {
                 _lastCursorX = pt.X;
                 _lastCursorY = pt.Y;
