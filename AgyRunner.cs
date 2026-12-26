@@ -1292,6 +1292,29 @@ namespace AgyDeck
             string cleanPrompt = (userPrompt ?? "").Trim();
             if (string.IsNullOrEmpty(cleanPrompt)) cleanPrompt = "Please review the attached file(s).";
 
+            // If continuing a session that has no ACP conversation ID yet (e.g. started on API Backup),
+            // carry over recent turns so the mini-chat keeps context seamlessly.
+            if (isFollowUp && task != null && string.IsNullOrEmpty(task.ConversationId) && task.Turns != null && task.Turns.Count > 1)
+            {
+                int end = task.Turns.Count;
+                if (end > 0 && string.Equals(task.Turns[end - 1].Role, "user", StringComparison.OrdinalIgnoreCase))
+                    end--;
+                int start = Math.Max(0, end - 8);
+                if (start < end)
+                {
+                    sb.AppendLine("Previous conversation context:");
+                    for (int i = start; i < end; i++)
+                    {
+                        TaskTurn t = task.Turns[i];
+                        if (t == null || string.IsNullOrEmpty(t.Text)) continue;
+                        string role = string.Equals(t.Role, "assistant", StringComparison.OrdinalIgnoreCase) ? "Assistant" : "User";
+                        sb.AppendLine(role + ": " + t.Text.Trim());
+                    }
+                    sb.AppendLine();
+                    sb.AppendLine("Follow-up message:");
+                }
+            }
+
             sb.Append(cleanPrompt);
 
             if (turnAttachments != null && turnAttachments.Count > 0)

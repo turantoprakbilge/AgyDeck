@@ -22,6 +22,7 @@ $src = @(
     (Join-Path $dir 'MarkdownView.cs'),
     (Join-Path $dir 'CompanionWindow.cs'),
     (Join-Path $dir 'SpeechBubbleWindow.cs'),
+    (Join-Path $dir 'ScreenSnipWindow.cs'),
     (Join-Path $dir 'DrawerWindow.cs'),
     (Join-Path $dir 'App.cs')
 )

@@ -600,6 +600,73 @@ namespace AgyDeck
     <Setter Property='Padding' Value='8,4'/>
     <Setter Property='FontSize' Value='11'/>
   </Style>
+
+  <Style TargetType='{x:Type ContextMenu}'>
+    <Setter Property='Background' Value='" + surf + @"'/>
+    <Setter Property='Foreground' Value='" + ink + @"'/>
+    <Setter Property='BorderBrush' Value='" + bSoft + @"'/>
+    <Setter Property='BorderThickness' Value='1'/>
+    <Setter Property='Padding' Value='3'/>
+    <Setter Property='HasDropShadow' Value='True'/>
+    <Setter Property='Template'>
+      <Setter.Value>
+        <ControlTemplate TargetType='{x:Type ContextMenu}'>
+          <Border CornerRadius='9' Background='{TemplateBinding Background}'
+                  BorderBrush='{TemplateBinding BorderBrush}' BorderThickness='{TemplateBinding BorderThickness}'
+                  Padding='{TemplateBinding Padding}' SnapsToDevicePixels='True'>
+            <StackPanel IsItemsHost='True' KeyboardNavigation.DirectionalNavigation='Cycle'/>
+          </Border>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+
+  <Style TargetType='{x:Type MenuItem}'>
+    <Setter Property='Foreground' Value='" + ink + @"'/>
+    <Setter Property='Background' Value='Transparent'/>
+    <Setter Property='FontSize' Value='11.2'/>
+    <Setter Property='Padding' Value='9,5'/>
+    <Setter Property='Cursor' Value='Hand'/>
+    <Setter Property='Template'>
+      <Setter.Value>
+        <ControlTemplate TargetType='{x:Type MenuItem}'>
+          <Border x:Name='Bd' CornerRadius='6' Background='{TemplateBinding Background}' Padding='{TemplateBinding Padding}' Margin='0,1'>
+            <Grid>
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width='16'/>
+                <ColumnDefinition Width='*'/>
+              </Grid.ColumnDefinitions>
+              <TextBlock x:Name='Chk' Grid.Column='0' Text='&#x2713;' FontSize='10.5' FontWeight='Bold'
+                         Foreground='" + accent + @"' VerticalAlignment='Center' Visibility='Collapsed'/>
+              <ContentPresenter Grid.Column='1' ContentSource='Header' VerticalAlignment='Center' RecognizesAccessKey='True'/>
+            </Grid>
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property='IsChecked' Value='True'>
+              <Setter TargetName='Chk' Property='Visibility' Value='Visible'/>
+            </Trigger>
+            <Trigger Property='IsHighlighted' Value='True'>
+              <Setter TargetName='Bd' Property='Background' Value='" + surfAlt + @"'/>
+            </Trigger>
+            <Trigger Property='IsEnabled' Value='False'>
+              <Setter Property='Foreground' Value='" + muted + @"'/>
+              <Setter Property='Opacity' Value='0.65'/>
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+
+  <Style TargetType='{x:Type Separator}'>
+    <Setter Property='Template'>
+      <Setter.Value>
+        <ControlTemplate TargetType='{x:Type Separator}'>
+          <Border Height='1' Background='" + bSoft + @"' Margin='6,3'/>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
 </ResourceDictionary>";
 
             return (ResourceDictionary)XamlReader.Parse(xaml);
