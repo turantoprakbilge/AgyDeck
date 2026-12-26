@@ -28,7 +28,6 @@ namespace AgyDeck
         private TranslateTransform _windowSlide;
         private Border _frame;
         private DockPanel _shell;
-        private TranslateTransform _shellSlide;
         private Border _headerBar;
         private Border _quotaPill;
         private TextBlock _quotaPillText;
@@ -263,6 +262,50 @@ namespace AgyDeck
                     StartRunningPulseDots();
                 }
             };
+            SystemParameters.StaticPropertyChanged += OnSystemParameterChanged;
+            Closed += delegate
+            {
+                SystemParameters.StaticPropertyChanged -= OnSystemParameterChanged;
+            };
+        }
+
+        private void OnSystemParameterChanged(object sender, System.ComponentModel.PropertyChangedEventArgs e)
+        {
+            if (e.PropertyName != "ClientAreaAnimation" && !string.IsNullOrEmpty(e.PropertyName))
+                return;
+            Action apply = delegate
+            {
+                if (!SystemParameters.ClientAreaAnimation)
+                {
+                    StopRunningPulseDots();
+                    if (_rootGrid != null)
+                    {
+                        _rootGrid.BeginAnimation(UIElement.OpacityProperty, null);
+                        _rootGrid.Opacity = 1.0;
+                    }
+                    if (_windowSlide != null)
+                    {
+                        _windowSlide.BeginAnimation(TranslateTransform.YProperty, null);
+                        _windowSlide.Y = 0.0;
+                    }
+                    if (_bodyHost != null)
+                    {
+                        _bodyHost.BeginAnimation(UIElement.OpacityProperty, null);
+                        _bodyHost.Opacity = 1.0;
+                    }
+                    if (_bodySlide != null)
+                    {
+                        _bodySlide.BeginAnimation(TranslateTransform.YProperty, null);
+                        _bodySlide.Y = 0.0;
+                    }
+                }
+                else if (IsVisible)
+                {
+                    StartRunningPulseDots();
+                }
+            };
+            if (Dispatcher.CheckAccess()) apply();
+            else Dispatcher.BeginInvoke(apply);
         }
 
         public void SuppressBlurHide(bool suppress)
@@ -350,8 +393,6 @@ namespace AgyDeck
             };
 
             _shell = new DockPanel();
-            _shellSlide = new TranslateTransform(0, 0);
-            _shell.RenderTransform = _shellSlide;
             _frame.Child = _shell;
 
             // Header bar
@@ -757,6 +798,8 @@ namespace AgyDeck
             int draftCaret = (_activeTab == "tasks" && _promptBox != null) ? _promptBox.CaretIndex : 0;
             _palette = palette;
             Topmost = _app.Settings.AlwaysOnTop;
+            foreach (var kv in _markdownHosts)
+                kv.Value.Detach();
             _markdownHosts.Clear();
             ApplyThemeInternal();
             SwitchTab(_activeTab);
@@ -1210,14 +1253,12 @@ namespace AgyDeck
                 GrabClipboardIntoComposer();
                 e.Handled = true;
             };
-            AttachPressScale(snipBtn);
             Grid.SetColumn(snipBtn, 4);
             ctl.Children.Add(snipBtn);
 
             Border attachBtn = MakeChipSvgButton(
                 "M 11,5 L 11,12.5 A 3,3 0 0 1 5,12.5 L 5,4 A 2,2 0 0 1 9,4 L 9,11.5 A 1,1 0 0 1 7,11.5 L 7,5.5",
                 "Attach file or image (Ctrl+V to paste)", delegate { BrowseAttachFiles(); }, true);
-            AttachPressScale(attachBtn);
             Grid.SetColumn(attachBtn, 6);
             ctl.Children.Add(attachBtn);
 
@@ -1229,7 +1270,6 @@ namespace AgyDeck
                 OpenRecentDirsMenu(dirBtn);
                 e.Handled = true;
             };
-            AttachPressScale(dirBtn);
             Grid.SetColumn(dirBtn, 8);
             ctl.Children.Add(dirBtn);
 
@@ -1238,7 +1278,6 @@ namespace AgyDeck
             sendBtn.CornerRadius = new CornerRadius(8);
             sendBtn.Padding = new Thickness(11, 0, 11, 0);
             sendBtn.ToolTip = "Send task (Enter). Shift+Enter for newline.";
-            AttachPressScale(sendBtn);
             Grid.SetColumn(sendBtn, 10);
             ctl.Children.Add(sendBtn);
 
@@ -2117,7 +2156,7 @@ namespace AgyDeck
                     fuBox.GotKeyboardFocus += delegate { fuCard.BorderBrush = _palette.Accent; };
                     fuBox.LostKeyboardFocus += delegate { fuCard.BorderBrush = _palette.BorderSoft; };
 
-                    ComboBox fuModelCombo = new ComboBox { Width = 102, Height = 22, FontSize = 10.0, ToolTip = "Model for next message" };
+                    ComboBox fuModelCombo = new ComboBox { Width = 102, Height = 24, MinHeight = 24, FontSize = 10.0, ToolTip = "Model for next message" };
                     List<ModelInfo> allowedFu = GeminiApiClient.GetAllowedModels();
                     for (int mi = 0; mi < allowedFu.Count; mi++)
                     {

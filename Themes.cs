@@ -274,7 +274,7 @@ namespace AgyDeck
                 ? @"
                     <MultiDataTrigger>
                       <MultiDataTrigger.Conditions>
-                        <Condition Binding='{Binding IsChecked, RelativeSource={RelativeSource TemplatedParent}}' Value='True'/>
+                        <Condition Binding='{Binding IsChecked, RelativeSource={RelativeSource Self}}' Value='True'/>
                         <Condition Binding='{Binding AnimationsEnabled, Source={x:Static local:MotionSettings.Instance}}' Value='True'/>
                       </MultiDataTrigger.Conditions>
                       <MultiDataTrigger.EnterActions>
@@ -298,7 +298,7 @@ namespace AgyDeck
                     </MultiDataTrigger>
                     <MultiDataTrigger>
                       <MultiDataTrigger.Conditions>
-                        <Condition Binding='{Binding IsChecked, RelativeSource={RelativeSource TemplatedParent}}' Value='True'/>
+                        <Condition Binding='{Binding IsChecked, RelativeSource={RelativeSource Self}}' Value='True'/>
                         <Condition Binding='{Binding AnimationsEnabled, Source={x:Static local:MotionSettings.Instance}}' Value='False'/>
                       </MultiDataTrigger.Conditions>
                       <Setter TargetName='Chev' Property='RenderTransform'>

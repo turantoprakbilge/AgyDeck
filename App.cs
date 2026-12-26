@@ -371,24 +371,33 @@ namespace AgyDeck
             if (wasDrawerVisible) _drawer.Hide();
             _bubble.Dismiss();
 
+            bool finished = false;
+            Action<string> finishSnip = delegate(string pngPath)
+            {
+                if (finished) return;
+                finished = true;
+                _snipping = false;
+                _drawer.SuppressBlurHide(false);
+                if (!string.IsNullOrEmpty(pngPath)) OpenDrawerAndFocus(new string[] { pngPath });
+                else if (wasDrawerVisible) OpenDrawerAndFocus(null);
+            };
+
             // Yield briefly so DWM finishes removing the drawer before capturing desktop pixels
             _wpfApp.Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(delegate
             {
-                ScreenSnipWindow snip = new ScreenSnipWindow(Themes.Get(Settings.Theme));
-                snip.Captured += delegate(string pngPath)
+                try
                 {
-                    _snipping = false;
-                    _drawer.SuppressBlurHide(false);
-                    OpenDrawerAndFocus(new string[] { pngPath });
-                };
-                snip.Cancelled += delegate
+                    ScreenSnipWindow snip = new ScreenSnipWindow(Themes.Get(Settings.Theme));
+                    snip.Captured += delegate(string pngPath) { finishSnip(pngPath); };
+                    snip.Cancelled += delegate { finishSnip(null); };
+                    snip.Show();
+                    snip.Activate();
+                }
+                catch (Exception ex)
                 {
-                    _snipping = false;
-                    _drawer.SuppressBlurHide(false);
-                    if (wasDrawerVisible) OpenDrawerAndFocus(null);
-                };
-                snip.Show();
-                snip.Activate();
+                    Storage.Log("StartScreenSnip error: " + ex.Message);
+                    finishSnip(null);
+                }
             }));
         }
 

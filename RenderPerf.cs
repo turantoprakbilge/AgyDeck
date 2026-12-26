@@ -405,6 +405,11 @@ namespace AgyDeck
             if (sv == null || e.Handled) return;
             ScrollState st;
             if (!States.TryGetValue(sv, out st)) return;
+            if (!SystemParameters.ClientAreaAnimation)
+            {
+                StopState(st);
+                return;
+            }
 
             // Allow nested genuinely-scrollable controls (e.g. activity log ScrollViewer or tall Prompt TextBox)
             // to handle the wheel first if they can still scroll in this direction.
@@ -524,6 +529,14 @@ namespace AgyDeck
                 double max = sv.ScrollableHeight;
                 if (st.Target > max) st.Target = max;
                 if (st.Target < 0.0) st.Target = 0.0;
+
+                if (!SystemParameters.ClientAreaAnimation)
+                {
+                    ApplyOffset(st, st.Target);
+                    st.Animating = false;
+                    Active.RemoveAt(i);
+                    continue;
+                }
 
                 double diff = st.Target - st.Current;
                 if (Math.Abs(diff) < 0.35)

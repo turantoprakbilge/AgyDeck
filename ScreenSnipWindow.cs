@@ -149,9 +149,29 @@ namespace AgyDeck
             MouseLeftButtonUp += OnMouseUp;
             MouseRightButtonUp += delegate { CancelAndClose(); };
             KeyDown += OnKeyDown;
+            _canvas.LostMouseCapture += delegate
+            {
+                if (_dragging && !_completed)
+                {
+                    _dragging = false;
+                    Canvas.SetLeft(_dimTop, 0); Canvas.SetTop(_dimTop, 0);
+                    _dimTop.Width = Width; _dimTop.Height = Height;
+                    _dimBottom.Width = 0; _dimBottom.Height = 0;
+                    _dimLeft.Width = 0; _dimLeft.Height = 0;
+                    _dimRight.Width = 0; _dimRight.Height = 0;
+                    _selBorder.Visibility = Visibility.Collapsed;
+                    _sizePill.Visibility = Visibility.Collapsed;
+                    _hintPill.Visibility = Visibility.Visible;
+                }
+            };
             Closed += delegate
             {
                 if (_screenBmp != null) _screenBmp.Dispose();
+                if (!_completed)
+                {
+                    _completed = true;
+                    if (Cancelled != null) Cancelled();
+                }
             };
         }
 
