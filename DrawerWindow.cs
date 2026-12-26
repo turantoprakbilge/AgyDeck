@@ -26,17 +26,21 @@ namespace AgyDeck
 
         private Border _frame;
         private DockPanel _shell;
+        private TranslateTransform _shellSlide;
         private Border _headerBar;
         private TextBlock _quotaPillText;
         private Border _quietBtn;
-        private TextBlock _quietBtnText;
+        private System.Windows.Shapes.Path _quietBtnPath;
         private Border _pinBtn;
-        private TextBlock _pinBtnText;
+        private System.Windows.Shapes.Path _pinBtnPath;
         private Border _wideBtn;
-        private TextBlock _wideBtnText;
+        private System.Windows.Shapes.Path _wideBtnPath;
 
         private readonly Dictionary<string, Border> _tabButtons = new Dictionary<string, Border>();
         private readonly Dictionary<string, TextBlock> _tabLabels = new Dictionary<string, TextBlock>();
+        private Border _tasksBadge;
+        private TextBlock _tasksBadgeText;
+        private Border _composerCard;
         private string _activeTab = "tasks";
         private ContentControl _bodyHost;
         private TranslateTransform _bodySlide;
@@ -131,8 +135,8 @@ namespace AgyDeck
             Topmost = _app.Settings.AlwaysOnTop;
             ResizeMode = ResizeMode.NoResize;
             AllowDrop = true;
-            Width = _app.Settings.DrawerWide ? 516 : 392;
-            Height = 588;
+            Width = _app.Settings.DrawerWide ? 536 : 408;
+            Height = 604;
 
             BuildShell();
             ApplyThemeInternal();
@@ -176,6 +180,23 @@ namespace AgyDeck
                 else _tickTimer.Stop();
                 if (!IsVisible) _streamFlushTimer.Stop();
                 else if (_dirtyStreamTaskIds.Count > 0) FlushDirtyStreams();
+
+                if (_initialized && IsVisible && _shell != null && _shellSlide != null)
+                {
+                    if (SystemParameters.ClientAreaAnimation)
+                    {
+                        QuarticEase openEase = new QuarticEase { EasingMode = EasingMode.EaseOut };
+                        _shell.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0.50, 1.0, TimeSpan.FromMilliseconds(180)) { EasingFunction = openEase });
+                        _shellSlide.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(10.0, 0.0, TimeSpan.FromMilliseconds(200)) { EasingFunction = openEase });
+                    }
+                    else
+                    {
+                        _shell.BeginAnimation(UIElement.OpacityProperty, null);
+                        _shell.Opacity = 1.0;
+                        _shellSlide.BeginAnimation(TranslateTransform.YProperty, null);
+                        _shellSlide.Y = 0.0;
+                    }
+                }
             };
         }
 
@@ -200,12 +221,14 @@ namespace AgyDeck
             };
 
             _shell = new DockPanel();
+            _shellSlide = new TranslateTransform(0, 0);
+            _shell.RenderTransform = _shellSlide;
             _frame.Child = _shell;
 
             // Header bar
             _headerBar = new Border
             {
-                Padding = new Thickness(13, 9, 10, 9),
+                Padding = new Thickness(14, 10, 10, 10),
                 CornerRadius = new CornerRadius(0)
             };
             DockPanel.SetDock(_headerBar, Dock.Top);
@@ -216,17 +239,17 @@ namespace AgyDeck
             StackPanel hdrActions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             DockPanel.SetDock(hdrActions, Dock.Right);
 
-            _quietBtn = MakeHeaderIcon("\uD83D\uDD14", "Quiet / Do Not Disturb", out _quietBtnText, delegate { _app.ToggleQuietMode(); });
-            _pinBtn = MakeHeaderIcon("\uD83D\uDCCC", "Always on top", out _pinBtnText, delegate { _app.ToggleAlwaysOnTop(); });
-            _wideBtn = MakeHeaderIcon("\u2194", "Toggle compact / wide", out _wideBtnText, delegate
+            _quietBtn = MakeHeaderPathIcon(BellOnGeom, "Quiet / Do Not Disturb", out _quietBtnPath, delegate { _app.ToggleQuietMode(); });
+            _pinBtn = MakeHeaderPathIcon(PinGeom, "Always on top", out _pinBtnPath, delegate { _app.ToggleAlwaysOnTop(); });
+            _wideBtn = MakeHeaderPathIcon(ExpandGeom, "Toggle compact / wide", out _wideBtnPath, delegate
             {
                 _app.Settings.DrawerWide = !_app.Settings.DrawerWide;
                 _app.SaveSettings();
-                Width = _app.Settings.DrawerWide ? 516 : 392;
+                Width = _app.Settings.DrawerWide ? 536 : 408;
                 _app.RepositionOverlays();
             });
-            TextBlock minTxt;
-            Border minBtn = MakeHeaderIcon("\u2013", "Collapse to companion (Esc)", out minTxt, delegate { Hide(); });
+            System.Windows.Shapes.Path minPath;
+            Border minBtn = MakeHeaderPathIcon("M5,12 L19,12", "Collapse to companion (Esc)", out minPath, delegate { Hide(); });
 
             hdrActions.Children.Add(_quietBtn);
             hdrActions.Children.Add(_pinBtn);
@@ -240,7 +263,7 @@ namespace AgyDeck
             {
                 Data = Geometry.Parse("M 0,-7 L 2.2,-2.2 L 7,0 L 2.2,2.2 L 0,7 L -2.2,2.2 L -7,0 L -2.2,-2.2 Z"),
                 Fill = ThemePalette.Make(ThemePalette.Parse("#DF7A58")),
-                Margin = new Thickness(6, 7, 8, 7),
+                Margin = new Thickness(2, 6, 8, 6),
                 VerticalAlignment = VerticalAlignment.Center
             };
             brand.Children.Add(spark);
@@ -258,10 +281,12 @@ namespace AgyDeck
 
             Border quotaPill = new Border
             {
-                CornerRadius = new CornerRadius(9),
-                Padding = new Thickness(7, 2, 7, 2),
-                Margin = new Thickness(9, 0, 0, 0),
-                Background = ThemePalette.MakeAlpha(Colors.White, 30),
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(8, 2.5, 8, 2.5),
+                Margin = new Thickness(10, 0, 0, 0),
+                Background = ThemePalette.MakeAlpha(Colors.White, 22),
+                BorderBrush = ThemePalette.MakeAlpha(Colors.White, 34),
+                BorderThickness = new Thickness(1),
                 Cursor = Cursors.Hand,
                 ToolTip = "Live Antigravity quota (click to view details)"
             };
@@ -274,7 +299,10 @@ namespace AgyDeck
                 VerticalAlignment = VerticalAlignment.Center
             };
             quotaPill.Child = _quotaPillText;
+            quotaPill.MouseEnter += delegate { quotaPill.Background = ThemePalette.MakeAlpha(Colors.White, 38); quotaPill.BorderBrush = ThemePalette.MakeAlpha(Colors.White, 62); };
+            quotaPill.MouseLeave += delegate { quotaPill.Background = ThemePalette.MakeAlpha(Colors.White, 22); quotaPill.BorderBrush = ThemePalette.MakeAlpha(Colors.White, 34); };
             quotaPill.MouseLeftButtonUp += delegate { SwitchTab("quota"); };
+            AttachTactilePress(quotaPill, 0.94, 65, 130);
             brand.Children.Add(quotaPill);
 
             hdrRow.Children.Add(brand);
@@ -284,7 +312,7 @@ namespace AgyDeck
             // Tab strip
             Border tabBar = new Border
             {
-                Padding = new Thickness(10, 6, 10, 0),
+                Padding = new Thickness(12, 4, 12, 0),
                 BorderThickness = new Thickness(0, 0, 0, 1)
             };
             tabBar.SetResourceReference(Border.BackgroundProperty, "SurfaceBrush");
@@ -307,7 +335,13 @@ namespace AgyDeck
             Content = _frame;
         }
 
-        private Border MakeHeaderIcon(string glyph, string tooltip, out TextBlock tb, Action onClick)
+        private const string BellOnGeom = "M18,8 A6,6 0 0,0 6,8 C6,15 3,17 3,17 L21,17 C21,17 18,15 18,8 M13.73,21 A2,2 0 0,1 10.27,21";
+        private const string BellOffGeom = "M13.73,21 A2,2 0 0,1 10.27,21 M18.63,13 A17.89,17.89 0 0,1 18,8 A6,6 0 0,0 8.26,3.34 M6.26,6.26 A5.86,5.86 0 0,0 6,8 C6,15 3,17 3,17 L17,17 M2,2 L22,22";
+        private const string PinGeom = "M12,17 L12,22 M5,17 L19,17 L17,11 L17,5 L19,3 L5,3 L7,5 L7,11 Z";
+        private const string ExpandGeom = "M8,7 L3,12 L8,17 M16,7 L21,12 L16,17 M3,12 L21,12";
+        private const string CollapseGeom = "M4,12 L9,12 M9,7 L9,17 M20,12 L15,12 M15,7 L15,17";
+
+        private Border MakeHeaderPathIcon(string geomData, string tooltip, out System.Windows.Shapes.Path pathOut, Action onClick)
         {
             Border b = new Border
             {
@@ -317,22 +351,53 @@ namespace AgyDeck
                 Background = Brushes.Transparent,
                 Margin = new Thickness(2, 0, 0, 0),
                 Cursor = Cursors.Hand,
-                ToolTip = tooltip
+                ToolTip = tooltip,
+                RenderTransformOrigin = new Point(0.5, 0.5)
             };
-            TextBlock t = new TextBlock
+            System.Windows.Automation.AutomationProperties.SetName(b, tooltip);
+            ScaleTransform pressScale = new ScaleTransform(1.0, 1.0);
+            b.RenderTransform = pressScale;
+            System.Windows.Shapes.Path p = new System.Windows.Shapes.Path
             {
-                Text = glyph,
-                FontSize = 12,
-                Foreground = Brushes.White,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center
+                Data = Geometry.Parse(geomData),
+                Stroke = Brushes.White,
+                StrokeThickness = 1.85,
+                StrokeStartLineCap = PenLineCap.Round,
+                StrokeEndLineCap = PenLineCap.Round,
+                StrokeLineJoin = PenLineJoin.Round
             };
-            tb = t;
-            b.Child = t;
+            p.SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty, "HeaderInkBrush");
+            Canvas cv = new Canvas { Width = 24, Height = 24 };
+            cv.Children.Add(p);
+            pathOut = p;
+            b.Child = new Viewbox { Width = 13.5, Height = 13.5, Child = cv, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+            Action<double, int> animatePress = delegate(double to, int ms)
+            {
+                if (SystemParameters.ClientAreaAnimation)
+                {
+                    CubicEase ce = new CubicEase { EasingMode = EasingMode.EaseOut };
+                    pressScale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(to, TimeSpan.FromMilliseconds(ms)) { EasingFunction = ce });
+                    pressScale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(to, TimeSpan.FromMilliseconds(ms)) { EasingFunction = ce });
+                }
+                else
+                {
+                    pressScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+                    pressScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+                    pressScale.ScaleX = 1.0;
+                    pressScale.ScaleY = 1.0;
+                }
+            };
             b.MouseEnter += delegate { b.Background = ThemePalette.MakeAlpha(Colors.White, 34); };
-            b.MouseLeave += delegate { b.Background = Brushes.Transparent; };
+            b.MouseLeave += delegate
+            {
+                b.Background = Brushes.Transparent;
+                animatePress(1.0, 120);
+            };
+            b.LostMouseCapture += delegate { animatePress(1.0, 110); };
+            b.MouseLeftButtonDown += delegate { animatePress(0.88, 70); };
             b.MouseLeftButtonUp += delegate(object s, MouseButtonEventArgs e)
             {
+                animatePress(1.0, 140);
                 if (onClick != null) onClick();
                 e.Handled = true;
             };
@@ -343,21 +408,80 @@ namespace AgyDeck
         {
             Border b = new Border
             {
-                Padding = new Thickness(11, 6, 11, 7),
-                Margin = new Thickness(0, 0, 4, 0),
+                Padding = new Thickness(10, 7, 10, 8),
+                Margin = new Thickness(0, 0, 6, 0),
                 BorderThickness = new Thickness(0, 0, 0, 2),
                 BorderBrush = Brushes.Transparent,
+                Background = Brushes.Transparent,
                 Cursor = Cursors.Hand
             };
+            StackPanel sp = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             TextBlock tb = new TextBlock
             {
                 Text = label,
                 FontFamily = Themes.UiFont(),
                 FontSize = 11.8,
-                FontWeight = FontWeights.SemiBold
+                FontWeight = FontWeights.SemiBold,
+                VerticalAlignment = VerticalAlignment.Center
             };
-            b.Child = tb;
-            b.MouseLeftButtonUp += delegate { SwitchTab(key); };
+            sp.Children.Add(tb);
+            if (key == "tasks")
+            {
+                _tasksBadgeText = new TextBlock
+                {
+                    Text = "",
+                    FontFamily = Themes.MonoFont(),
+                    FontSize = 9.2,
+                    FontWeight = FontWeights.Bold,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                _tasksBadge = new Border
+                {
+                    CornerRadius = new CornerRadius(8),
+                    Padding = new Thickness(5.5, 1, 5.5, 1),
+                    Margin = new Thickness(5, 0, 0, 0),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Visibility = Visibility.Collapsed,
+                    Child = _tasksBadgeText
+                };
+                sp.Children.Add(_tasksBadge);
+            }
+            b.Child = sp;
+            b.RenderTransformOrigin = new Point(0.5, 0.5);
+            ScaleTransform tabScale = new ScaleTransform(1.0, 1.0);
+            b.RenderTransform = tabScale;
+            Action<double, int> animateTab = delegate(double to, int ms)
+            {
+                if (SystemParameters.ClientAreaAnimation)
+                {
+                    CubicEase ce = new CubicEase { EasingMode = EasingMode.EaseOut };
+                    tabScale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(to, TimeSpan.FromMilliseconds(ms)) { EasingFunction = ce });
+                    tabScale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(to, TimeSpan.FromMilliseconds(ms)) { EasingFunction = ce });
+                }
+                else
+                {
+                    tabScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+                    tabScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+                    tabScale.ScaleX = 1.0;
+                    tabScale.ScaleY = 1.0;
+                }
+            };
+            b.MouseEnter += delegate
+            {
+                if (_activeTab != key) tb.Foreground = _palette.Ink;
+            };
+            b.MouseLeave += delegate
+            {
+                if (_activeTab != key) tb.Foreground = _palette.Muted;
+                animateTab(1.0, 110);
+            };
+            b.LostMouseCapture += delegate { animateTab(1.0, 100); };
+            b.MouseLeftButtonDown += delegate { animateTab(0.95, 70); };
+            b.MouseLeftButtonUp += delegate
+            {
+                animateTab(1.0, 130);
+                SwitchTab(key);
+            };
             _tabButtons[key] = b;
             _tabLabels[key] = tb;
             parent.Children.Add(b);
@@ -396,21 +520,23 @@ namespace AgyDeck
                 _frame.BorderThickness = new Thickness(_hasNativeBorder ? 0 : 1);
             }
             _headerBar.Background = _palette.HeaderBg;
-            _quietBtnText.Text = _app.Settings.QuietMode ? "\uD83D\uDD15" : "\uD83D\uDD14";
-            _quietBtnText.Opacity = _app.Settings.QuietMode ? 1.0 : 0.85;
-            _pinBtnText.Opacity = _app.Settings.AlwaysOnTop ? 1.0 : 0.45;
-
+            if (_composerCard != null)
+            {
+                _composerCard.Background = _palette.InputBg;
+                _composerCard.BorderBrush = (_promptBox != null && _promptBox.IsKeyboardFocused) ? _palette.Accent : _palette.BorderSoft;
+            }
             UpdateHeaderStatusIcons();
             UpdateTabStyles();
         }
 
         public void UpdateHeaderStatusIcons()
         {
-            _quietBtnText.Text = _app.Settings.QuietMode ? "\uD83D\uDD15" : "\uD83D\uDD14";
+            _quietBtnPath.Data = Geometry.Parse(_app.Settings.QuietMode ? BellOffGeom : BellOnGeom);
+            _quietBtnPath.Opacity = _app.Settings.QuietMode ? 1.0 : 0.85;
             _quietBtn.ToolTip = _app.Settings.QuietMode ? "Quiet mode ON (click to unmute)" : "Quiet / Do Not Disturb";
-            _pinBtnText.Opacity = _app.Settings.AlwaysOnTop ? 1.0 : 0.45;
+            _pinBtnPath.Opacity = _app.Settings.AlwaysOnTop ? 1.0 : 0.42;
             _pinBtn.ToolTip = _app.Settings.AlwaysOnTop ? "Pinned Always on Top" : "Not pinned on top";
-            _wideBtnText.Text = _app.Settings.DrawerWide ? "\u21E4" : "\u2194";
+            _wideBtnPath.Data = Geometry.Parse(_app.Settings.DrawerWide ? CollapseGeom : ExpandGeom);
         }
 
         public void UpdateQuotaBadge(List<QuotaEntry> usage)
@@ -446,21 +572,38 @@ namespace AgyDeck
                 string currentId = GeminiApiClient.NormalizeModel(_app.Settings.DefaultModel);
                 _modelCombo.Items.Clear();
                 List<ModelInfo> allowed = GeminiApiClient.GetAllowedModels();
-                ModelInfo selectItem = null;
+                ComboBoxItem selectItem = null;
                 for (int i = 0; i < allowed.Count; i++)
                 {
-                    _modelCombo.Items.Add(allowed[i]);
-                    if (string.Equals(allowed[i].Id, currentId, StringComparison.OrdinalIgnoreCase))
-                        selectItem = allowed[i];
+                    ModelInfo m = allowed[i];
+                    ComboBoxItem ci = new ComboBoxItem
+                    {
+                        Content = CompactModelLabel(m.Id, m.Label),
+                        Tag = m.Id,
+                        ToolTip = m.Label
+                    };
+                    _modelCombo.Items.Add(ci);
+                    if (string.Equals(m.Id, currentId, StringComparison.OrdinalIgnoreCase))
+                        selectItem = ci;
                 }
                 if (selectItem == null && _modelCombo.Items.Count > 0)
-                    selectItem = _modelCombo.Items[0] as ModelInfo;
+                    selectItem = _modelCombo.Items[0] as ComboBoxItem;
                 _modelCombo.SelectedItem = selectItem;
+                if (selectItem != null) _modelCombo.ToolTip = selectItem.ToolTip;
             }
             finally
             {
                 _updatingModelCombo = false;
             }
+        }
+
+        private static string CompactModelLabel(string id, string fallback)
+        {
+            if (string.Equals(id, GeminiApiClient.AgyModelId, StringComparison.OrdinalIgnoreCase)) return "Helium Low";
+            if (string.Equals(id, GeminiApiClient.AgyMediumModelId, StringComparison.OrdinalIgnoreCase)) return "Helium Med";
+            if (string.Equals(id, GeminiApiClient.AgyXHighModelId, StringComparison.OrdinalIgnoreCase)) return "Helium XHigh";
+            if (string.Equals(id, GeminiApiClient.ApiModelId, StringComparison.OrdinalIgnoreCase)) return "Helium \u00B7 API";
+            return string.IsNullOrEmpty(fallback) ? ShortModelName(id) : fallback;
         }
 
         private void UpdateTabStyles()
@@ -474,12 +617,26 @@ namespace AgyDeck
                     else if (_app.Tasks[i].Unread) unread++;
                 }
             }
-            if (_tabLabels.ContainsKey("tasks"))
+            if (_tasksBadge != null && _tasksBadgeText != null)
             {
-                string extra = "";
-                if (running > 0) extra = " (" + running + ")";
-                else if (unread > 0) extra = " \u2022" + unread;
-                _tabLabels["tasks"].Text = "Tasks" + extra;
+                if (running > 0)
+                {
+                    _tasksBadge.Visibility = Visibility.Visible;
+                    _tasksBadge.Background = ThemePalette.MakeAlpha(_palette.RunningColor, (byte)(_palette.IsDark ? 55 : 28));
+                    _tasksBadgeText.Foreground = _palette.Running;
+                    _tasksBadgeText.Text = running.ToString();
+                }
+                else if (unread > 0)
+                {
+                    _tasksBadge.Visibility = Visibility.Visible;
+                    _tasksBadge.Background = ThemePalette.MakeAlpha(_palette.AccentColor, (byte)(_palette.IsDark ? 55 : 26));
+                    _tasksBadgeText.Foreground = _palette.Accent;
+                    _tasksBadgeText.Text = unread.ToString();
+                }
+                else
+                {
+                    _tasksBadge.Visibility = Visibility.Collapsed;
+                }
             }
 
             foreach (var kv in _tabButtons)
@@ -516,11 +673,21 @@ namespace AgyDeck
 
             if (_initialized && IsVisible && _bodySlide != null)
             {
-                CubicEase ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-                DoubleAnimation fadeAnim = new DoubleAnimation(0.55, 1.0, TimeSpan.FromMilliseconds(140)) { EasingFunction = ease };
-                DoubleAnimation slideAnim = new DoubleAnimation(7.0, 0.0, TimeSpan.FromMilliseconds(150)) { EasingFunction = ease };
-                _bodyHost.BeginAnimation(UIElement.OpacityProperty, fadeAnim);
-                _bodySlide.BeginAnimation(TranslateTransform.YProperty, slideAnim);
+                if (SystemParameters.ClientAreaAnimation)
+                {
+                    QuarticEase ease = new QuarticEase { EasingMode = EasingMode.EaseOut };
+                    DoubleAnimation fadeAnim = new DoubleAnimation(0.55, 1.0, TimeSpan.FromMilliseconds(175)) { EasingFunction = ease };
+                    DoubleAnimation slideAnim = new DoubleAnimation(9.0, 0.0, TimeSpan.FromMilliseconds(190)) { EasingFunction = ease };
+                    _bodyHost.BeginAnimation(UIElement.OpacityProperty, fadeAnim);
+                    _bodySlide.BeginAnimation(TranslateTransform.YProperty, slideAnim);
+                }
+                else
+                {
+                    _bodyHost.BeginAnimation(UIElement.OpacityProperty, null);
+                    _bodyHost.Opacity = 1.0;
+                    _bodySlide.BeginAnimation(TranslateTransform.YProperty, null);
+                    _bodySlide.Y = 0.0;
+                }
             }
         }
 
@@ -530,7 +697,14 @@ namespace AgyDeck
             if (files != null && files.Length > 0) AddDraftFiles(files);
             Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(delegate
             {
-                if (_promptBox != null) _promptBox.Focus();
+                if (!IsVisible || _promptBox == null) return;
+                IntPtr hwnd = new WindowInteropHelper(this).Handle;
+                NativeWin.ForceForeground(hwnd);
+                Activate();
+                FocusManager.SetFocusedElement(this, _promptBox);
+                _promptBox.Focus();
+                Keyboard.Focus(_promptBox);
+                _promptBox.CaretIndex = _promptBox.Text.Length;
             }));
         }
 
@@ -546,8 +720,8 @@ namespace AgyDeck
 
         public void PositionNear(Rect comp, Rect wa)
         {
-            double targetW = _app.Settings.DrawerWide ? 516 : 392;
-            double targetH = 588;
+            double targetW = _app.Settings.DrawerWide ? 536 : 408;
+            double targetH = 604;
             double maxW = Math.Max(300, wa.Width - 12);
             double maxH = Math.Max(340, wa.Height - 12);
             double w = Math.Min(targetW, maxW);
@@ -580,51 +754,45 @@ namespace AgyDeck
         {
             DockPanel root = new DockPanel();
 
-            // Composer card pinned at top
-            Border composer = new Border
+            // Unified modern composer card (single clean surface, highlights border on focus)
+            _composerCard = new Border
             {
-                Margin = new Thickness(10, 10, 10, 6),
-                Padding = new Thickness(10),
-                CornerRadius = new CornerRadius(10),
-                Background = _palette.Surface,
+                Margin = new Thickness(12, 12, 12, 0),
+                CornerRadius = new CornerRadius(12),
+                Background = _palette.InputBg,
                 BorderBrush = _palette.BorderSoft,
                 BorderThickness = new Thickness(1)
             };
-            DockPanel.SetDock(composer, Dock.Top);
+            DockPanel.SetDock(_composerCard, Dock.Top);
 
             StackPanel cp = new StackPanel();
 
-            // Prompt input with placeholder overlay
-            Grid inputGrid = new Grid();
-            TextBlock placeholder = new TextBlock
-            {
-                Text = "Assign a task to Antigravity\u2026  (Enter to send, Shift+Enter newline)",
-                FontFamily = Themes.UiFont(),
-                FontSize = 11.8,
-                Foreground = _palette.Muted,
-                Margin = new Thickness(10, 8, 10, 0),
-                IsHitTestVisible = false,
-                TextWrapping = TextWrapping.Wrap
-            };
+            // Borderless prompt input with built-in pixel-aligned Tag placeholder
             _promptBox = new TextBox
             {
                 AcceptsReturn = true,
                 TextWrapping = TextWrapping.Wrap,
-                MinHeight = 52,
-                MaxHeight = 116,
+                VerticalContentAlignment = VerticalAlignment.Top,
+                MinHeight = 56,
+                MaxHeight = 132,
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                Background = _palette.InputBg,
+                Background = Brushes.Transparent,
                 Foreground = _palette.Ink,
                 CaretBrush = _palette.Accent,
-                BorderBrush = _palette.BorderSoft,
-                BorderThickness = new Thickness(1),
+                BorderBrush = Brushes.Transparent,
+                BorderThickness = new Thickness(0),
                 FontFamily = Themes.UiFont(),
-                FontSize = 12.2,
-                Padding = new Thickness(8, 6, 8, 6)
+                FontSize = 12.6,
+                Padding = new Thickness(11, 11, 11, 8),
+                Tag = "Ask Antigravity anything\u2026"
             };
-            _promptBox.TextChanged += delegate
+            _promptBox.GotKeyboardFocus += delegate
             {
-                placeholder.Visibility = string.IsNullOrEmpty(_promptBox.Text) ? Visibility.Visible : Visibility.Collapsed;
+                if (_composerCard != null) _composerCard.BorderBrush = _palette.Accent;
+            };
+            _promptBox.LostKeyboardFocus += delegate
+            {
+                if (_composerCard != null) _composerCard.BorderBrush = _palette.BorderSoft;
             };
             _promptBox.PreviewKeyDown += delegate(object s, KeyEventArgs e)
             {
@@ -638,21 +806,27 @@ namespace AgyDeck
                     TryPasteClipboardImage();
                 }
             };
-            inputGrid.Children.Add(_promptBox);
-            inputGrid.Children.Add(placeholder);
-            cp.Children.Add(inputGrid);
+            cp.Children.Add(_promptBox);
 
-            // Draft attachment chips
-            _attachChips = new WrapPanel { Margin = new Thickness(0, 5, 0, 0) };
+            // Draft attachment chips (only takes space when attachments exist)
+            _attachChips = new WrapPanel { Margin = new Thickness(10, 0, 10, 4) };
             RebuildAttachmentChips();
             cp.Children.Add(_attachChips);
 
-            // Controls row (clean Grid so buttons never clip at narrow width)
-            Grid ctl = new Grid { Margin = new Thickness(0, 7, 0, 0) };
+            // Subtle hairline divider between input and integrated toolbar
+            cp.Children.Add(new Border
+            {
+                Height = 1,
+                Background = ThemePalette.MakeAlpha(_palette.BorderSoftColor, 150),
+                Margin = new Thickness(10, 0, 10, 0)
+            });
+
+            // Integrated toolbar row
+            Grid ctl = new Grid { Margin = new Thickness(8, 7, 8, 7) };
+            ctl.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(108) });
+            ctl.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(5) });
+            ctl.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(74) });
             ctl.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            ctl.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(5) });
-            ctl.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(76) });
-            ctl.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(5) });
             ctl.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             ctl.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(4) });
             ctl.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -663,10 +837,11 @@ namespace AgyDeck
             _modelCombo.SelectionChanged += delegate
             {
                 if (_updatingModelCombo) return;
-                ModelInfo mi = _modelCombo.SelectedItem as ModelInfo;
-                if (mi != null)
+                ComboBoxItem ci = _modelCombo.SelectedItem as ComboBoxItem;
+                if (ci != null && ci.Tag != null)
                 {
-                    _app.Settings.DefaultModel = mi.Id;
+                    _app.Settings.DefaultModel = ci.Tag.ToString();
+                    _modelCombo.ToolTip = ci.ToolTip;
                     _app.SaveSettings();
                 }
             };
@@ -700,26 +875,33 @@ namespace AgyDeck
 
             Border attachBtn = MakeChipSvgButton(
                 "M 11,5 L 11,12.5 A 3,3 0 0 1 5,12.5 L 5,4 A 2,2 0 0 1 9,4 L 9,11.5 A 1,1 0 0 1 7,11.5 L 7,5.5",
-                "Attach file or image", delegate { BrowseAttachFiles(); });
+                "Attach file or image (Ctrl+V to paste)", delegate { BrowseAttachFiles(); }, true);
             Grid.SetColumn(attachBtn, 4);
             ctl.Children.Add(attachBtn);
 
             Border dirBtn = MakeChipSvgButton(
                 "M 2,5 A 1.5,1.5 0 0 1 3.5,3.5 L 7,3.5 L 8.5,5.5 L 13,5.5 A 1.5,1.5 0 0 1 14.5,7 L 14.5,12.5 A 1.5,1.5 0 0 1 13,14 L 3.5,14 A 1.5,1.5 0 0 1 2,12.5 Z",
-                "Working directory", delegate { PickWorkDir(); });
+                "Working directory", delegate { PickWorkDir(); }, true);
             Grid.SetColumn(dirBtn, 6);
             ctl.Children.Add(dirBtn);
 
-            Border sendBtn = MakePrimaryButton("Assign \u2192", delegate { SubmitDraftTask(); });
-            sendBtn.Padding = new Thickness(11, 5, 11, 5);
+            Border sendBtn = MakePrimaryButton("Send \u21B5", delegate { SubmitDraftTask(); });
+            sendBtn.Height = 28;
+            sendBtn.CornerRadius = new CornerRadius(8);
+            sendBtn.Padding = new Thickness(11, 0, 11, 0);
+            sendBtn.ToolTip = "Send task (Enter). Shift+Enter for newline.";
             Grid.SetColumn(sendBtn, 8);
             ctl.Children.Add(sendBtn);
 
             cp.Children.Add(ctl);
+            _composerCard.Child = cp;
+            root.Children.Add(_composerCard);
 
-            // Subtle folder indicator + quick templates
-            DockPanel metaRow = new DockPanel { Margin = new Thickness(0, 6, 0, 0) };
-            StackPanel chips = new StackPanel { Orientation = Orientation.Horizontal };
+            // Clean utility strip beneath composer: working folder + quick-prompt pills
+            DockPanel metaRow = new DockPanel { Margin = new Thickness(13, 7, 13, 10) };
+            DockPanel.SetDock(metaRow, Dock.Top);
+
+            StackPanel chips = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             DockPanel.SetDock(chips, Dock.Right);
             AddQuickTemplate(chips, "/plan", "/plan ");
             AddQuickTemplate(chips, "/goal", "/goal ");
@@ -727,32 +909,50 @@ namespace AgyDeck
             AddQuickTemplate(chips, "Debug", "Inspect this folder and diagnose: ");
             metaRow.Children.Add(chips);
 
-            TextBlock dirHint = new TextBlock
+            StackPanel dirWrap = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Cursor = Cursors.Hand, ToolTip = _draftWorkDir };
+            dirWrap.Children.Add(new System.Windows.Shapes.Path
+            {
+                Data = Geometry.Parse("M 1,3 A 1,1 0 0 1 2,2 L 4.5,2 L 5.6,3.4 L 9,3.4 A 1,1 0 0 1 10,4.4 L 10,8.2 A 1,1 0 0 1 9,9.2 L 2,9.2 A 1,1 0 0 1 1,8.2 Z"),
+                Stroke = _palette.Muted,
+                StrokeThickness = 1.1,
+                Width = 10,
+                Height = 9,
+                Stretch = Stretch.Uniform,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 4, 0)
+            });
+            dirWrap.Children.Add(new TextBlock
             {
                 Text = ShortFolderName(_draftWorkDir),
                 FontFamily = Themes.MonoFont(),
-                FontSize = 9.5,
+                FontSize = 9.8,
                 Foreground = _palette.Muted,
                 VerticalAlignment = VerticalAlignment.Center,
-                TextTrimming = TextTrimming.CharacterEllipsis,
-                ToolTip = _draftWorkDir,
-                Cursor = Cursors.Hand
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+            dirWrap.MouseLeftButtonUp += delegate { PickWorkDir(); };
+            metaRow.Children.Add(dirWrap);
+            root.Children.Add(metaRow);
+
+            // Subtle hairline separating composer section from task feed
+            Border feedRule = new Border
+            {
+                Height = 1,
+                Background = ThemePalette.MakeAlpha(_palette.BorderSoftColor, 130),
+                Margin = new Thickness(12, 0, 12, 8)
             };
-            dirHint.MouseLeftButtonUp += delegate { PickWorkDir(); };
-            metaRow.Children.Add(dirHint);
-            cp.Children.Add(metaRow);
+            DockPanel.SetDock(feedRule, Dock.Top);
+            root.Children.Add(feedRule);
 
-            composer.Child = cp;
-            root.Children.Add(composer);
-
-            // Filter bar
-            DockPanel filterRow = new DockPanel { Margin = new Thickness(12, 0, 12, 6) };
+            // Clean segmented filter bar
+            DockPanel filterRow = new DockPanel { Margin = new Thickness(12, 0, 12, 8) };
             DockPanel.SetDock(filterRow, Dock.Top);
 
             TextBlock clearBtn = new TextBlock
             {
                 Text = "Clear done",
-                FontSize = 10.5,
+                FontSize = 10.6,
+                FontWeight = FontWeights.Medium,
                 Foreground = _palette.Muted,
                 Cursor = Cursors.Hand,
                 VerticalAlignment = VerticalAlignment.Center
@@ -772,12 +972,11 @@ namespace AgyDeck
             filterRow.Children.Add(pills);
             root.Children.Add(filterRow);
 
-            // Scrollable task list (120/144+ Hz smooth scrolling + smart auto-scroll)
+            // Scrollable task list (overlay scrollbar keeps EVERY card identically aligned!)
             ScrollViewer sv = new ScrollViewer
             {
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-                Padding = new Thickness(10, 0, 10, 10)
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
             };
             sv.PreviewMouseWheel += delegate(object s, MouseWheelEventArgs e)
             {
@@ -802,7 +1001,7 @@ namespace AgyDeck
             };
             SmoothScroll.Attach(sv);
             _taskScrollViewer = sv;
-            _taskListPanel = new StackPanel();
+            _taskListPanel = new StackPanel { Margin = new Thickness(12, 0, 12, 14) };
             sv.Content = _taskListPanel;
             root.Children.Add(sv);
 
@@ -815,14 +1014,31 @@ namespace AgyDeck
             TextBlock t = new TextBlock
             {
                 Text = label,
+                FontFamily = Themes.UiFont(),
                 FontSize = 9.8,
-                Foreground = _palette.Muted,
-                Margin = new Thickness(6, 0, 0, 0),
-                Cursor = Cursors.Hand
+                FontWeight = FontWeights.Medium,
+                Foreground = _palette.Muted
             };
-            t.MouseEnter += delegate { t.Foreground = _palette.Accent; };
-            t.MouseLeave += delegate { t.Foreground = _palette.Muted; };
-            t.MouseLeftButtonUp += delegate
+            Border pill = new Border
+            {
+                CornerRadius = new CornerRadius(6),
+                Background = ThemePalette.MakeAlpha(_palette.SurfaceAltColor, (byte)(_palette.IsDark ? 120 : 145)),
+                Padding = new Thickness(6.5, 2, 6.5, 2),
+                Margin = new Thickness(4, 0, 0, 0),
+                Cursor = Cursors.Hand,
+                Child = t
+            };
+            pill.MouseEnter += delegate
+            {
+                pill.Background = ThemePalette.MakeAlpha(_palette.AccentColor, (byte)(_palette.IsDark ? 48 : 26));
+                t.Foreground = _palette.Accent;
+            };
+            pill.MouseLeave += delegate
+            {
+                pill.Background = ThemePalette.MakeAlpha(_palette.SurfaceAltColor, (byte)(_palette.IsDark ? 120 : 145));
+                t.Foreground = _palette.Muted;
+            };
+            pill.MouseLeftButtonUp += delegate
             {
                 if (_promptBox != null)
                 {
@@ -831,26 +1047,38 @@ namespace AgyDeck
                     _promptBox.Focus();
                 }
             };
-            parent.Children.Add(t);
+            AttachTactilePress(pill, 0.94, 65, 125);
+            parent.Children.Add(pill);
         }
 
         private void AddFilterPill(StackPanel parent, string key, string label)
         {
             Border b = new Border
             {
-                CornerRadius = new CornerRadius(10),
-                Padding = new Thickness(8, 2.5, 8, 2.5),
-                Margin = new Thickness(0, 0, 4, 0),
+                CornerRadius = new CornerRadius(7),
+                Padding = new Thickness(9, 3, 9, 3),
+                Margin = new Thickness(0, 0, 3, 0),
                 Cursor = Cursors.Hand,
-                BorderThickness = new Thickness(1)
+                Background = Brushes.Transparent
             };
-            TextBlock tb = new TextBlock { Text = label, FontSize = 10.6, FontWeight = FontWeights.Medium };
+            TextBlock tb = new TextBlock { Text = label, FontSize = 10.8, FontWeight = FontWeights.SemiBold };
             b.Child = tb;
+            b.MouseEnter += delegate
+            {
+                if (_taskFilter != key)
+                    b.Background = ThemePalette.MakeAlpha(_palette.SurfaceAltColor, 170);
+            };
+            b.MouseLeave += delegate
+            {
+                if (_taskFilter != key)
+                    b.Background = Brushes.Transparent;
+            };
             b.MouseLeftButtonUp += delegate
             {
                 _taskFilter = key;
                 RefreshTasksUI();
             };
+            AttachTactilePress(b, 0.94, 65, 125);
             _filterPills[key] = b;
             parent.Children.Add(b);
         }
@@ -864,7 +1092,6 @@ namespace AgyDeck
             {
                 bool active = kv.Key == _taskFilter;
                 kv.Value.Background = active ? _palette.Ink : Brushes.Transparent;
-                kv.Value.BorderBrush = active ? _palette.Ink : _palette.BorderSoft;
                 TextBlock tb = kv.Value.Child as TextBlock;
                 if (tb != null) tb.Foreground = active ? _palette.Surface : _palette.Muted;
             }
@@ -980,14 +1207,35 @@ namespace AgyDeck
                 Margin = new Thickness(0, 0, 0, 7),
                 CornerRadius = new CornerRadius(10),
                 Background = _palette.Surface,
-                BorderBrush = task.Unread ? tone : (expanded ? _palette.Border : _palette.BorderSoft),
-                BorderThickness = new Thickness(task.Unread || expanded ? 1.4 : 1)
+                BorderBrush = expanded ? _palette.Border : _palette.BorderSoft,
+                BorderThickness = new Thickness(1),
+                HorizontalAlignment = HorizontalAlignment.Stretch
             };
 
+            Grid cardGrid = new Grid();
             StackPanel sp = new StackPanel();
+            cardGrid.Children.Add(sp);
+            bool showAccentStripe = task.Unread || task.IsActive() || task.Status == "failed";
+            if (showAccentStripe)
+            {
+                cardGrid.Children.Add(new Border
+                {
+                    Width = 3,
+                    CornerRadius = new CornerRadius(1.5),
+                    Background = tone,
+                    HorizontalAlignment = HorizontalAlignment.Left,
+                    Margin = new Thickness(0, 9, 0, 9),
+                    IsHitTestVisible = false
+                });
+            }
 
             // Clickable header
-            Border hdr = new Border { Padding = new Thickness(10, 8, 10, 7), Cursor = Cursors.Hand, Background = Brushes.Transparent };
+            Border hdr = new Border
+            {
+                Padding = new Thickness(showAccentStripe ? 13 : 11, 9, 11, 9),
+                Cursor = Cursors.Hand,
+                Background = Brushes.Transparent
+            };
             StackPanel hStack = new StackPanel();
 
             DockPanel topRow = new DockPanel();
@@ -997,7 +1245,7 @@ namespace AgyDeck
                     ? JsonUtil.FormatElapsedShort(DateTime.UtcNow - task.StartedUtcDate())
                     : (task.DurationMs > 0 ? JsonUtil.FormatDuration(task.DurationMs) : task.CreatedLocal().ToString("HH:mm")),
                 FontFamily = Themes.MonoFont(),
-                FontSize = 10,
+                FontSize = 9.8,
                 Foreground = _palette.Muted,
                 VerticalAlignment = VerticalAlignment.Center
             };
@@ -1006,26 +1254,28 @@ namespace AgyDeck
             topRow.Children.Add(timeLbl);
 
             StackPanel statusGroup = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            statusGroup.Children.Add(new Ellipse { Width = 7.5, Height = 7.5, Fill = tone, Margin = new Thickness(0, 0, 5, 0) });
+            statusGroup.Children.Add(new Ellipse { Width = 6.5, Height = 6.5, Fill = tone, Margin = new Thickness(0, 0, 5, 0) });
             statusGroup.Children.Add(new TextBlock
             {
                 Text = statusLabel,
                 FontFamily = Themes.MonoFont(),
-                FontSize = 9.5,
+                FontSize = 9.2,
                 FontWeight = FontWeights.Bold,
                 Foreground = tone,
-                Margin = new Thickness(0, 0, 6, 0)
+                Margin = new Thickness(0, 0, 6, 0),
+                VerticalAlignment = VerticalAlignment.Center
             });
             if (task.Unread)
             {
                 Border uDot = new Border
                 {
-                    CornerRadius = new CornerRadius(5),
-                    Background = tone,
-                    Padding = new Thickness(5, 0, 5, 0),
-                    Margin = new Thickness(0, 0, 6, 0)
+                    CornerRadius = new CornerRadius(4),
+                    Background = ThemePalette.MakeAlpha(tone.Color, (byte)(_palette.IsDark ? 55 : 26)),
+                    Padding = new Thickness(4.5, 0.5, 4.5, 0.5),
+                    Margin = new Thickness(0, 0, 6, 0),
+                    VerticalAlignment = VerticalAlignment.Center
                 };
-                uDot.Child = new TextBlock { Text = "NEW", FontSize = 8.2, FontWeight = FontWeights.Bold, Foreground = ThemePalette.ContrastOn(tone.Color) };
+                uDot.Child = new TextBlock { Text = "NEW", FontFamily = Themes.MonoFont(), FontSize = 8.0, FontWeight = FontWeights.Bold, Foreground = tone };
                 statusGroup.Children.Add(uDot);
             }
             if (!string.IsNullOrEmpty(task.Model))
@@ -1034,7 +1284,7 @@ namespace AgyDeck
                 {
                     Text = ShortModelName(task.Model),
                     FontFamily = Themes.MonoFont(),
-                    FontSize = 9.2,
+                    FontSize = 9.1,
                     Foreground = _palette.Muted,
                     VerticalAlignment = VerticalAlignment.Center
                 });
@@ -1046,11 +1296,11 @@ namespace AgyDeck
             {
                 Text = string.IsNullOrEmpty(task.Title) ? JsonUtil.MakeTitle(task.Prompt) : task.Title,
                 FontFamily = Themes.UiFont(),
-                FontSize = 12.2,
+                FontSize = 12.4,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = _palette.Ink,
                 TextWrapping = TextWrapping.Wrap,
-                Margin = new Thickness(0, 3, 0, 0)
+                Margin = new Thickness(0, 3.5, 0, 0)
             };
             hStack.Children.Add(titleTb);
 
@@ -1065,10 +1315,10 @@ namespace AgyDeck
                 TextBlock subTb = new TextBlock
                 {
                     Text = subText,
-                    FontSize = 11,
+                    FontSize = 11.2,
                     Foreground = task.Status == "failed" ? _palette.Err : (task.IsActive() ? _palette.Running : _palette.Muted),
                     TextWrapping = TextWrapping.Wrap,
-                    Margin = new Thickness(0, 3, 0, 0),
+                    Margin = new Thickness(0, 2.5, 0, 0),
                     MaxHeight = 36,
                     TextTrimming = TextTrimming.CharacterEllipsis
                 };
@@ -1337,7 +1587,7 @@ namespace AgyDeck
                     {
                         AcceptsReturn = true,
                         FontSize = 11.4,
-                        Padding = new Thickness(7, 5, 7, 5),
+                        Padding = new Thickness(8, 5.5, 8, 5.5),
                         Background = _palette.InputBg,
                         Foreground = _palette.Ink,
                         CaretBrush = _palette.Accent,
@@ -1346,6 +1596,7 @@ namespace AgyDeck
                         TextWrapping = TextWrapping.Wrap,
                         VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
                         MaxHeight = 76,
+                        Tag = "Reply\u2026 (Enter to send)",
                         ToolTip = "Send a follow-up (Enter sends, Shift+Enter newline, Ctrl+V pastes images)"
                     };
                     Action sendFu = delegate
@@ -1455,7 +1706,7 @@ namespace AgyDeck
                 sp.Children.Add(body);
             }
 
-            card.Child = sp;
+            card.Child = cardGrid;
             return card;
         }
 
@@ -1854,6 +2105,7 @@ namespace AgyDeck
         {
             if (_attachChips == null) return;
             _attachChips.Children.Clear();
+            _attachChips.Visibility = _draftAttachments.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
             for (int i = 0; i < _draftAttachments.Count; i++)
             {
                 TaskAttachment att = _draftAttachments[i];
@@ -1933,12 +2185,13 @@ namespace AgyDeck
             _threadSearchBox = new TextBox
             {
                 FontSize = 11.6,
-                Padding = new Thickness(8, 5, 8, 5),
+                Padding = new Thickness(9, 5.5, 9, 5.5),
                 Background = _palette.InputBg,
                 Foreground = _palette.Ink,
                 CaretBrush = _palette.Accent,
                 BorderBrush = _palette.BorderSoft,
                 BorderThickness = new Thickness(1),
+                Tag = "Search saved CLI threads\u2026",
                 ToolTip = "Filter saved CLI conversations"
             };
             _threadSearchBox.TextChanged += delegate { RenderThreadsList(); };
@@ -2258,11 +2511,14 @@ namespace AgyDeck
                     Margin = new Thickness(0, 2, 0, 0)
                 });
                 pb.Child = ps;
+                pb.MouseEnter += delegate { if (!sel) pb.BorderBrush = _palette.Accent; };
+                pb.MouseLeave += delegate { if (!sel) pb.BorderBrush = _palette.BorderSoft; };
                 pb.MouseLeftButtonUp += delegate
                 {
                     s.Persona = pk;
                     _app.SaveAndApplyAppearance();
                 };
+                AttachTactilePress(pb, 0.95, 65, 130);
                 pGrid.Children.Add(pb);
             }
             _settingsPanel.Children.Add(pGrid);
@@ -2291,11 +2547,14 @@ namespace AgyDeck
                 row.Children.Add(new Ellipse { Width = 10, Height = 10, Fill = previewPal.Accent, Margin = new Thickness(0, 0, 6, 0) });
                 row.Children.Add(new TextBlock { Text = tNames[i], FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = previewPal.Ink });
                 tb.Child = row;
+                tb.MouseEnter += delegate { if (!sel) tb.BorderBrush = _palette.Accent; };
+                tb.MouseLeave += delegate { if (!sel) tb.BorderBrush = previewPal.BorderSoft; };
                 tb.MouseLeftButtonUp += delegate
                 {
                     s.Theme = tk;
                     _app.SaveAndApplyAppearance();
                 };
+                AttachTactilePress(tb, 0.95, 65, 130);
                 tGrid.Children.Add(tb);
             }
             _settingsPanel.Children.Add(tGrid);
@@ -2430,6 +2689,33 @@ namespace AgyDeck
             };
         }
 
+        private static void AttachTactilePress(Border b, double pressedScale, int downMs, int upMs)
+        {
+            b.RenderTransformOrigin = new Point(0.5, 0.5);
+            ScaleTransform st = new ScaleTransform(1.0, 1.0);
+            b.RenderTransform = st;
+            Action<double, int> anim = delegate(double to, int ms)
+            {
+                if (SystemParameters.ClientAreaAnimation)
+                {
+                    CubicEase ce = new CubicEase { EasingMode = EasingMode.EaseOut };
+                    st.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(to, TimeSpan.FromMilliseconds(ms)) { EasingFunction = ce });
+                    st.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(to, TimeSpan.FromMilliseconds(ms)) { EasingFunction = ce });
+                }
+                else
+                {
+                    st.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+                    st.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+                    st.ScaleX = 1.0;
+                    st.ScaleY = 1.0;
+                }
+            };
+            b.MouseLeftButtonDown += delegate { anim(pressedScale, downMs); };
+            b.MouseLeftButtonUp += delegate { anim(1.0, upMs); };
+            b.MouseLeave += delegate { anim(1.0, upMs); };
+            b.LostMouseCapture += delegate { anim(1.0, Math.Max(90, upMs - 20)); };
+        }
+
         private Border MakeToggleRow(string label, bool initial, Action<bool> onChanged)
         {
             bool state = initial;
@@ -2447,23 +2733,38 @@ namespace AgyDeck
                 BorderBrush = state ? _palette.Accent : _palette.BorderSoft,
                 BorderThickness = new Thickness(1)
             };
+            TranslateTransform knobTx = new TranslateTransform(state ? 16.0 : 0.0, 0.0);
             Ellipse knob = new Ellipse
             {
                 Width = 12, Height = 12, Fill = Brushes.White,
-                HorizontalAlignment = state ? HorizontalAlignment.Right : HorizontalAlignment.Left,
-                Margin = new Thickness(2, 0, 2, 0)
+                HorizontalAlignment = HorizontalAlignment.Left,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(2, 0, 0, 0),
+                RenderTransform = knobTx
             };
             pill.Child = knob;
             DockPanel.SetDock(pill, Dock.Right);
             dp.Children.Add(pill);
             dp.Children.Add(new TextBlock { Text = label, FontSize = 11.4, Foreground = _palette.InkSoft, VerticalAlignment = VerticalAlignment.Center });
             row.Child = dp;
+            row.MouseEnter += delegate { if (!state) pill.BorderBrush = _palette.Accent; };
+            row.MouseLeave += delegate { pill.BorderBrush = state ? _palette.Accent : _palette.BorderSoft; };
             row.MouseLeftButtonUp += delegate
             {
                 state = !state;
                 pill.Background = state ? _palette.Accent : _palette.SurfaceAlt;
                 pill.BorderBrush = state ? _palette.Accent : _palette.BorderSoft;
-                knob.HorizontalAlignment = state ? HorizontalAlignment.Right : HorizontalAlignment.Left;
+                double targetX = state ? 16.0 : 0.0;
+                if (SystemParameters.ClientAreaAnimation)
+                {
+                    CubicEase ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+                    knobTx.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(targetX, TimeSpan.FromMilliseconds(150)) { EasingFunction = ease });
+                }
+                else
+                {
+                    knobTx.BeginAnimation(TranslateTransform.XProperty, null);
+                    knobTx.X = targetX;
+                }
                 if (onChanged != null) onChanged(state);
             };
             return row;
@@ -2526,9 +2827,10 @@ namespace AgyDeck
                 Cursor = Cursors.Hand
             };
             b.Child = new TextBlock { Text = text, FontSize = 11.5, FontWeight = FontWeights.SemiBold, Foreground = _palette.AccentText, VerticalAlignment = VerticalAlignment.Center };
-            b.MouseEnter += delegate { b.Opacity = 0.88; };
+            b.MouseEnter += delegate { b.Opacity = 0.90; };
             b.MouseLeave += delegate { b.Opacity = 1.0; };
             b.MouseLeftButtonUp += delegate { if (onClick != null) onClick(); };
+            AttachTactilePress(b, 0.94, 65, 130);
             return b;
         }
 
@@ -2544,26 +2846,34 @@ namespace AgyDeck
                 Cursor = Cursors.Hand
             };
             b.Child = new TextBlock { Text = text, FontSize = 11, FontWeight = FontWeights.Medium, Foreground = _palette.Ink, VerticalAlignment = VerticalAlignment.Center };
+            b.MouseEnter += delegate { b.BorderBrush = _palette.Accent; };
+            b.MouseLeave += delegate { b.BorderBrush = _palette.BorderSoft; };
             b.MouseLeftButtonUp += delegate { if (onClick != null) onClick(); };
+            AttachTactilePress(b, 0.95, 65, 130);
             return b;
         }
 
         private Border MakeChipSvgButton(string pathData, string tooltip, Action onClick)
         {
+            return MakeChipSvgButton(pathData, tooltip, onClick, false);
+        }
+
+        private Border MakeChipSvgButton(string pathData, string tooltip, Action onClick, bool ghost)
+        {
             Border b = new Border
             {
                 Width = 28, Height = 28,
-                CornerRadius = new CornerRadius(6),
-                Background = _palette.InputBg,
-                BorderBrush = _palette.BorderSoft,
-                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(7),
+                Background = ghost ? Brushes.Transparent : _palette.InputBg,
+                BorderBrush = ghost ? Brushes.Transparent : _palette.BorderSoft,
+                BorderThickness = new Thickness(ghost ? 0 : 1),
                 Cursor = Cursors.Hand,
                 ToolTip = tooltip
             };
             System.Windows.Shapes.Path ico = new System.Windows.Shapes.Path
             {
                 Data = Geometry.Parse(pathData),
-                Stroke = _palette.InkSoft,
+                Stroke = ghost ? _palette.Muted : _palette.InkSoft,
                 StrokeThickness = 1.4,
                 StrokeStartLineCap = PenLineCap.Round,
                 StrokeEndLineCap = PenLineCap.Round,
@@ -2575,9 +2885,18 @@ namespace AgyDeck
                 VerticalAlignment = VerticalAlignment.Center
             };
             b.Child = ico;
-            b.MouseEnter += delegate { b.BorderBrush = _palette.Accent; ico.Stroke = _palette.Accent; };
-            b.MouseLeave += delegate { b.BorderBrush = _palette.BorderSoft; ico.Stroke = _palette.InkSoft; };
+            b.MouseEnter += delegate
+            {
+                if (ghost) { b.Background = _palette.SurfaceAlt; ico.Stroke = _palette.Ink; }
+                else { b.BorderBrush = _palette.Accent; ico.Stroke = _palette.Accent; }
+            };
+            b.MouseLeave += delegate
+            {
+                if (ghost) { b.Background = Brushes.Transparent; ico.Stroke = _palette.Muted; }
+                else { b.BorderBrush = _palette.BorderSoft; ico.Stroke = _palette.InkSoft; }
+            };
             b.MouseLeftButtonUp += delegate { if (onClick != null) onClick(); };
+            AttachTactilePress(b, 0.90, 65, 125);
             return b;
         }
 
@@ -2624,6 +2943,7 @@ namespace AgyDeck
                 catch { }
                 e.Handled = true;
             };
+            AttachTactilePress(b, 0.94, 65, 125);
             return b;
         }
 
@@ -2645,6 +2965,7 @@ namespace AgyDeck
                 if (onClick != null) onClick();
                 e.Handled = true;
             };
+            AttachTactilePress(b, 0.94, 65, 125);
             return b;
         }
 

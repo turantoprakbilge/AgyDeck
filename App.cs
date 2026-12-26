@@ -303,12 +303,7 @@ namespace AgyDeck
             }
             else
             {
-                EnsureCompanionVisible();
-                _bubble.Dismiss();
-                RepositionOverlays();
-                _drawer.Show();
-                RepositionOverlays();
-                _drawer.Activate();
+                OpenDrawerAndFocus(null);
             }
         }
 
@@ -322,6 +317,8 @@ namespace AgyDeck
                 _drawer.Show();
                 RepositionOverlays();
             }
+            IntPtr hwnd = new System.Windows.Interop.WindowInteropHelper(_drawer).Handle;
+            NativeWin.ForceForeground(hwnd);
             _drawer.Activate();
             _drawer.FocusComposerWithFiles(files);
         }

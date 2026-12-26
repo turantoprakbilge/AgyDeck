@@ -1,6 +1,7 @@
 import AppKit
 import Carbon
 import Foundation
+import QuartzCore
 
 // MARK: - Models & Persistence
 
@@ -330,7 +331,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var mascot: MascotView!
     private var bubbleWindow: NSPanel!
     private var bubbleLabel = NSTextField(wrappingLabelWithString: "")
+    private var bubbleHideWork: DispatchWorkItem?
+    private var bubbleAnimGen: Int = 0
     private var drawerWindow: NSWindow!
+    private var drawerAnimGen: Int = 0
     private var idleTimer: Timer?
     private var animTimer: Timer?
     private var lastMouse: NSPoint = .zero
@@ -485,12 +489,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func showBubble(_ text: String, autoHideSec: TimeInterval = 4.0) {
         if settings.quietMode { return }
+        bubbleHideWork?.cancel()
+        bubbleAnimGen &+= 1
+        let gen = bubbleAnimGen
         bubbleLabel.stringValue = text
         repositionBubble()
-        bubbleWindow.orderFrontRegardless()
-        DispatchQueue.main.asyncAfter(deadline: .now() + autoHideSec) { [weak self] in
-            self?.bubbleWindow.orderOut(nil)
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if reduceMotion {
+            bubbleWindow.alphaValue = 1
+            bubbleWindow.orderFrontRegardless()
+        } else {
+            let startAlpha = bubbleWindow.isVisible ? bubbleWindow.alphaValue : 0
+            bubbleWindow.alphaValue = startAlpha
+            bubbleWindow.orderFrontRegardless()
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.16
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                bubbleWindow.animator().alphaValue = 1
+            }
         }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.bubbleAnimGen == gen else { return }
+            if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                self.bubbleWindow.orderOut(nil)
+                self.bubbleWindow.alphaValue = 1
+            } else {
+                NSAnimationContext.runAnimationGroup({ ctx in
+                    ctx.duration = 0.14
+                    self.bubbleWindow.animator().alphaValue = 0
+                }, completionHandler: { [weak self] in
+                    guard let self, self.bubbleAnimGen == gen else { return }
+                    self.bubbleWindow.orderOut(nil)
+                    self.bubbleWindow.alphaValue = 1
+                })
+            }
+        }
+        bubbleHideWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + autoHideSec, execute: work)
     }
 
     private func buildDrawer() {
@@ -713,14 +748,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func toggleDrawer() {
         if drawerWindow.isVisible && drawerWindow.isKeyWindow {
-            drawerWindow.orderOut(nil)
+            drawerAnimGen &+= 1
+            let gen = drawerAnimGen
+            if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                drawerWindow.orderOut(nil)
+                drawerWindow.alphaValue = 1
+            } else {
+                NSAnimationContext.runAnimationGroup({ ctx in
+                    ctx.duration = 0.13
+                    drawerWindow.animator().alphaValue = 0
+                }, completionHandler: { [weak self] in
+                    guard let self, self.drawerAnimGen == gen else { return }
+                    self.drawerWindow.orderOut(nil)
+                    self.drawerWindow.alphaValue = 1
+                })
+            }
         } else {
             openDrawer()
         }
     }
 
     private func openDrawer() {
-        drawerWindow.makeKeyAndOrderFront(nil)
+        drawerAnimGen &+= 1
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            drawerWindow.alphaValue = 1
+            drawerWindow.makeKeyAndOrderFront(nil)
+        } else {
+            let startAlpha = drawerWindow.isVisible ? drawerWindow.alphaValue : 0
+            drawerWindow.alphaValue = startAlpha
+            drawerWindow.makeKeyAndOrderFront(nil)
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.18
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                drawerWindow.animator().alphaValue = 1
+            }
+        }
         NSApp.activate(ignoringOtherApps: true)
     }
 

@@ -20,6 +20,7 @@ namespace AgyDeck
         private readonly Path _tailFill;
         private readonly Path _tailStroke;
         private readonly Grid _outer;
+        private readonly TranslateTransform _riseTransform;
         private readonly DispatcherTimer _hideTimer;
 
         private ThemePalette _palette;
@@ -52,6 +53,8 @@ namespace AgyDeck
             Opacity = 0;
 
             _outer = new Grid { Margin = new Thickness(6) };
+            _riseTransform = new TranslateTransform(0, 0);
+            _outer.RenderTransform = _riseTransform;
             _outer.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             _outer.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
@@ -189,6 +192,7 @@ namespace AgyDeck
                 _fadingOut = false;
                 StopFade();
                 Opacity = 1.0;
+                _riseTransform.Y = 0;
                 _hideTimer.Stop();
             };
             MouseLeave += delegate
@@ -256,7 +260,7 @@ namespace AgyDeck
             UpdateLayout();
 
             PositionNear(companionRect, workArea);
-            StartFade(1.0, 0.16, false);
+            StartFade(1.0, SystemParameters.ClientAreaAnimation ? 0.16 : 0.09, false);
             _hideTimer.Start();
         }
 
@@ -309,7 +313,7 @@ namespace AgyDeck
 
         private void BeginFadeOut()
         {
-            StartFade(0.0, 0.22, true);
+            StartFade(0.0, SystemParameters.ClientAreaAnimation ? 0.22 : 0.09, true);
         }
 
         private void StartFade(double target, double durationSec, bool fadingOut)
@@ -349,6 +353,7 @@ namespace AgyDeck
             if (t >= 1.0)
             {
                 Opacity = _targetOpacity;
+                _riseTransform.Y = (_fadingOut && SystemParameters.ClientAreaAnimation) ? 5.0 : 0.0;
                 StopFade();
                 if (_fadingOut)
                 {
@@ -363,6 +368,9 @@ namespace AgyDeck
                 ? (t * t)                                  // smooth ease-in out
                 : (1.0 - (1.0 - t) * (1.0 - t) * (1.0 - t)); // crisp cubic ease-out in
             Opacity = _fadeFrom + (_targetOpacity - _fadeFrom) * eased;
+            _riseTransform.Y = SystemParameters.ClientAreaAnimation
+                ? (_fadingOut ? (5.0 * eased) : (10.0 * (1.0 - eased)))
+                : 0.0;
         }
     }
 }
