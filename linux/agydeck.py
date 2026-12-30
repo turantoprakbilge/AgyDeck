@@ -6,9 +6,11 @@ import json
 import math
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.request
@@ -101,9 +103,21 @@ def read_api_key():
     if env_key:
         return env_key
     try:
-        return SECRET_FILE.read_text(encoding="utf-8").strip()
+        v = SECRET_FILE.read_text(encoding="utf-8").strip()
+        if v:
+            return v
     except OSError:
-        return ""
+        pass
+    try:
+        shared = pathlib.Path.home() / ".deckapps" / "ai-vault.json"
+        if shared.exists():
+            data = json.loads(shared.read_text(encoding="utf-8"))
+            vk = str(data.get("geminiApiKey") or "").strip()
+            if vk:
+                return vk
+    except (OSError, ValueError):
+        pass
+    return ""
 
 
 def save_api_key(val):
@@ -440,7 +454,7 @@ class AgyDeckApp:
         self.prompt_entry.connect("activate", lambda *_: self.run_task())
         tasks_box.pack_start(self.prompt_entry, False, False, 0)
 
-        bar = Gtk.Box(spacing=8)
+        bar = Gtk.Box(spacing=6)
         self.model_combo = Gtk.ComboBoxText()
         for m in MODELS:
             self.model_combo.append_text(m)
@@ -451,18 +465,34 @@ class AgyDeckApp:
         self.mode_combo.set_active(MODES.index(self.settings["defaultMode"]) if self.settings["defaultMode"] in MODES else 0)
         attach_btn = Gtk.Button(label="Attach…")
         attach_btn.connect("clicked", lambda *_: self.pick_attachments())
+        paste_btn = Gtk.Button(label="Paste Img")
+        paste_btn.connect("clicked", lambda *_: self.paste_clipboard_image())
         folder_btn = Gtk.Button(label="Folder…")
         folder_btn.connect("clicked", lambda *_: self.pick_folder())
+        self.cancel_btn = Gtk.Button(label="Cancel")
+        self.cancel_btn.set_sensitive(False)
+        self.cancel_btn.connect("clicked", lambda *_: self.cancel_running())
         run_btn = Gtk.Button(label="Run Task")
         run_btn.get_style_context().add_class("suggested-action")
         run_btn.connect("clicked", lambda *_: self.run_task())
-        for w in (self.model_combo, self.mode_combo, attach_btn, folder_btn, run_btn):
+        for w in (self.model_combo, self.mode_combo, attach_btn, paste_btn, folder_btn, self.cancel_btn, run_btn):
             bar.pack_start(w, False, False, 0)
         tasks_box.pack_start(bar, False, False, 0)
 
+        meta_row = Gtk.Box(spacing=8)
         self.attach_label = Gtk.Label(label="No attachments")
         self.attach_label.set_xalign(0)
-        tasks_box.pack_start(self.attach_label, False, False, 0)
+        copy_btn = Gtk.Button(label="Copy Reply")
+        copy_btn.connect("clicked", lambda *_: self.copy_output())
+        self.history_combo = Gtk.ComboBoxText()
+        self.history_combo.append_text("History…")
+        self.history_combo.set_active(0)
+        self.history_combo.connect("changed", lambda *_: self._show_history_item())
+        self._refresh_history_combo()
+        meta_row.pack_start(self.attach_label, True, True, 0)
+        meta_row.pack_start(self.history_combo, False, False, 0)
+        meta_row.pack_start(copy_btn, False, False, 0)
+        tasks_box.pack_start(meta_row, False, False, 0)
 
         self.output_view = Gtk.TextView()
         self.output_view.set_editable(False)
@@ -477,19 +507,31 @@ class AgyDeckApp:
         out_scroll.add(self.output_view)
         tasks_box.pack_start(out_scroll, True, True, 0)
         nb.append_page(tasks_box, Gtk.Label(label="Tasks"))
+        if agy_loc:
+            threading.Thread(target=self._refresh_models_async, daemon=True).start()
 
         # Threads tab
         th_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         th_box.set_border_width(12)
+        th_bar = Gtk.Box(spacing=8)
         th_btn = Gtk.Button(label="Refresh Conversations")
-        th_btn.set_halign(Gtk.Align.START)
         th_btn.connect("clicked", lambda *_: self.load_threads())
+        self.resume_entry = Gtk.Entry()
+        self.resume_entry.set_placeholder_text("Conversation ID to resume (optional)…")
+        cont_btn = Gtk.Button(label="Continue Last")
+        cont_btn.connect("clicked", lambda *_: self.set_resume_id("CONTINUE_LAST"))
+        use_btn = Gtk.Button(label="Use ID in Tasks")
+        use_btn.connect("clicked", lambda *_: self.set_resume_id(self.resume_entry.get_text().strip()))
+        th_bar.pack_start(th_btn, False, False, 0)
+        th_bar.pack_start(self.resume_entry, True, True, 0)
+        th_bar.pack_start(use_btn, False, False, 0)
+        th_bar.pack_start(cont_btn, False, False, 0)
         self.threads_view = Gtk.TextView()
         self.threads_view.set_editable(False)
         self.threads_view.set_monospace(True)
         th_scroll = Gtk.ScrolledWindow()
         th_scroll.add(self.threads_view)
-        th_box.pack_start(th_btn, False, False, 0)
+        th_box.pack_start(th_bar, False, False, 0)
         th_box.pack_start(th_scroll, True, True, 0)
         nb.append_page(th_box, Gtk.Label(label="Threads"))
 
@@ -805,11 +847,98 @@ class AgyDeckApp:
             return False
         GLib.idle_add(do_append)
 
+    def _refresh_models_async(self):
+        agy = resolve_agy()
+        if not agy:
+            return
+        try:
+            res = subprocess.run([agy, "models"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=15)
+            found = []
+            for line in (res.stdout or "").splitlines():
+                m = re.match(r"^\s*([a-z0-9][a-z0-9._-]+)\s{2,}", line)
+                if m:
+                    found.append(m.group(1))
+            if not found:
+                return
+            if "gemini-api:gemini-4-helium" not in found:
+                found.append("gemini-api:gemini-4-helium")
+            def apply_models():
+                cur = self.model_combo.get_active_text() or self.settings["defaultModel"]
+                self.model_combo.remove_all()
+                for mid in found:
+                    self.model_combo.append_text(mid)
+                self.model_combo.set_active(found.index(cur) if cur in found else 0)
+                return False
+            GLib.idle_add(apply_models)
+        except Exception:
+            pass
+
+    def _refresh_history_combo(self):
+        self.history_combo.remove_all()
+        self.history_combo.append_text(f"History ({len(self.tasks)})")
+        for item in self.tasks[:20]:
+            label = (item.get("prompt") or "").replace("\n", " ")[:28]
+            self.history_combo.append_text(f"[{item.get('status', '?')}] {label}")
+        self.history_combo.set_active(0)
+
+    def _show_history_item(self):
+        idx = self.history_combo.get_active()
+        if idx is None or idx <= 0 or idx - 1 >= len(self.tasks):
+            return
+        item = self.tasks[idx - 1]
+        self.output_view.get_buffer().set_text(
+            f"▸ {item.get('prompt', '')}\n[{item.get('model', '')} · {item.get('mode', '')} · {item.get('durationSec', '?')}s]\n\n{item.get('response', '')}"
+        )
+
+    def copy_output(self):
+        buf = self.output_view.get_buffer()
+        txt = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), False)
+        for cmd in (["wl-copy"], ["xclip", "-selection", "clipboard"], ["xsel", "--clipboard", "--input"]):
+            if shutil.which(cmd[0]):
+                subprocess.run(cmd, input=txt, text=True, timeout=3, check=False)
+                self.show_bubble("Copied reply to clipboard", 2000)
+                return
+
+    def paste_clipboard_image(self):
+        if shutil.which("wl-paste"):
+            try:
+                res = subprocess.run(["wl-paste", "--type", "image/png"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=3)
+                if res.returncode == 0 and res.stdout:
+                    out = pathlib.Path(tempfile.gettempdir()) / f"agydeck-clip-{uuid.uuid4().hex[:8]}.png"
+                    out.write_bytes(res.stdout)
+                    self.add_attachments([str(out)])
+                    self.show_bubble("Attached clipboard image", 2200)
+                    return
+            except Exception:
+                pass
+        self.show_bubble("No PNG image in clipboard", 2200)
+
+    def set_resume_id(self, cid):
+        self.resume_mode = cid if cid else None
+        if cid == "CONTINUE_LAST":
+            self.attach_label.set_text("Next task will --continue last thread")
+        elif cid:
+            self.attach_label.set_text(f"Next task resumes: {cid[:12]}…")
+        else:
+            self.attach_label.set_text("No attachments")
+
+    def cancel_running(self):
+        for tid, p in list(self.running_procs.items()):
+            if hasattr(p, "terminate"):
+                try:
+                    p.terminate()
+                except OSError:
+                    pass
+        self.cancel_btn.set_sensitive(False)
+        self.attach_label.set_text("Cancelled")
+
     def _finish_task(self, tid, status_label, bubble_msg, item):
         def do_finish():
             self.running_procs.pop(tid, None)
+            self.cancel_btn.set_sensitive(bool(self.running_procs))
             self.tasks.insert(0, item)
             save_tasks(self.tasks)
+            self._refresh_history_combo()
             self.attach_label.set_text(status_label)
             self.show_bubble(bubble_msg, 4500)
             notify_desktop("AgyDeck", bubble_msg)
@@ -824,8 +953,11 @@ class AgyDeckApp:
         model = self.model_combo.get_active_text() or "gemini-helium-low"
         mode = self.mode_combo.get_active_text() or "plan"
         atts = list(self.attachments)
+        resume = getattr(self, "resume_mode", None)
+        self.resume_mode = None
         self.attachments.clear()
         self.attach_label.set_text("Running…")
+        self.cancel_btn.set_sensitive(True)
         self.output_view.get_buffer().set_text(f"▸ {prompt}\n\n")
         tid = str(uuid.uuid4())
         self.running_procs[tid] = True
@@ -843,6 +975,7 @@ class AgyDeckApp:
                 threading.Thread(target=self._run_gemini_api, args=(tid, prompt, model, mode, start), daemon=True).start()
             else:
                 self.running_procs.pop(tid, None)
+                self.cancel_btn.set_sensitive(False)
                 self.output_view.get_buffer().set_text("agy CLI not found. Install Antigravity CLI or set GEMINI_API_KEY in Settings.")
                 self.attach_label.set_text("Missing agy CLI")
                 self.mascot.queue_draw()
@@ -850,6 +983,10 @@ class AgyDeckApp:
 
         def worker():
             args = [agy, "--model", model, "--mode", mode, "--disable-slash-commands"]
+            if resume == "CONTINUE_LAST":
+                args.append("--continue")
+            elif resume:
+                args.extend(["--conversation", resume])
             for f in atts:
                 args.extend(["--add-dir", str(pathlib.Path(f).parent)])
             full_prompt = prompt if not atts else f"{prompt}\n\nAttached files:\n" + "\n".join(atts)
